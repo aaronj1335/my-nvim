@@ -17,7 +17,6 @@ vim.g.maplocalleader = ','
 
 local o = vim.o
 
--- Editing
 o.ignorecase = true
 o.smartcase = true
 o.expandtab = true
@@ -28,8 +27,7 @@ o.scrolloff = 3
 o.undofile = true
 o.equalalways = false
 
--- Display: no line numbers, show tabs and trailing whitespace (VS Code's
--- renderWhitespace: trailing), default statusline.
+-- VS Code's renderWhitespace: trailing.
 o.number = false
 o.list = true
 o.listchars = 'tab:▸ ,trail:·'
@@ -50,7 +48,6 @@ o.autocomplete = true
 o.complete = '.^5,w^5,b^5,u^5'
 o.completeopt = 'menuone,noselect,popup,fuzzy'
 
--- File tree: built-in netrw as a 30-column left sidebar with a tree listing.
 vim.g.netrw_banner = 0
 vim.g.netrw_liststyle = 3
 vim.g.netrw_winsize = -30 -- negative: columns, not percent
@@ -112,10 +109,11 @@ require('aaron.quickopen').setup()
 
 vim.diagnostic.config({ virtual_text = true, severity_sort = true })
 
+-- Each config in lsp/ decides per buffer whether to start.
 vim.lsp.enable({
-  'beancount', -- beancount in the project (lsp/beancount.lua)
-  'beancount_outline', -- `*` headers as symbols, no dependencies
-  'basedpyright', -- these four: only when installed in the project
+  'beancount',
+  'beancount_outline',
+  'basedpyright',
   'pyright',
   'ty',
   'ruff',

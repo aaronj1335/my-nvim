@@ -54,8 +54,6 @@ function M.symbols(lines)
     if level > 0 then
       local name = vim.trim((text:gsub('^%*+ ', '', 1)))
 
-      -- Pop everything that's at this level or deeper, ending it on the
-      -- previous line.
       while #stack > 1 and stack[#stack].level >= level do
         local popped = table.remove(stack)
         popped.range['end'] = { line = lnum - 1, character = #lines[i - 1] }
@@ -240,7 +238,6 @@ function M.open_sidebar()
   vim.wo[list_win][0].relativenumber = false
   vim.wo[list_win][0].signcolumn = 'no'
 
-  -- Put the cursor on the section containing the ledger's cursor.
   local idx = 0
   for i, item in ipairs(vim.fn.getloclist(win)) do
     if item.lnum <= cursor then

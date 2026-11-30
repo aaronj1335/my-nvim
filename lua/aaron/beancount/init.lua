@@ -3,7 +3,7 @@
 local M = {}
 
 --- The main ledger file: `vim.g.beancount_main` (usually set in the ledger
---- root's `.nvim.lua`; a relative path is resolved against the project root),
+--- repository's `.nvim/init.lua`; a relative path is resolved against the project root),
 --- else `fallback`.
 --- @param root string Project root.
 --- @param fallback? string

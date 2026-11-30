@@ -6,8 +6,8 @@
 -- have it, no server starts. Nothing on PATH is ever used.
 --
 -- The main ledger file comes from `vim.g.beancount_main` (set it in the ledger
--- root's `.nvim.lua`; relative paths are resolved against the project root),
--- else the file that started the server.
+-- repository's `.nvim/init.lua`; relative paths are resolved against the
+-- project root), else the file that started the server.
 
 local project = require('aaron.project')
 
