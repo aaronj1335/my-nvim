@@ -124,7 +124,7 @@ test('options carried over from vimrc and VS Code', function()
   eq({ true, 2, 3 }, { vim.o.expandtab, vim.o.shiftwidth, vim.o.scrolloff })
   ok(vim.o.undofile and not vim.o.equalalways and not vim.o.number, 'undofile/noequalalways/nonumber')
   eq('tab:▸ ,trail:·', vim.o.listchars)
-  ok(vim.o.list and not vim.o.modeline and vim.o.exrc, 'list/nomodeline/exrc')
+  ok(vim.o.list and not vim.o.modeline and not vim.o.exrc, 'list/nomodeline/noexrc')
   eq('ver:1,hor:2', vim.o.mousescroll)
 end)
 
@@ -426,6 +426,88 @@ test('python: :Debug and F-keys only with debugpy in the project', function()
   eq('Debug: start/continue', vim.fn.maparg('<F5>', 'n', false, true).desc)
   eq('Debug: toggle breakpoint', vim.fn.maparg('<F9>', 'n', false, true).desc)
   eq(0, vim.fn.exists(':DapContinue'), 'nvim-dap still not loaded')
+end)
+
+-- Trusted repositories ---------------------------------------------------------
+
+--- A git repository whose .nvim/ scripts append their name to vim.g.trust_log.
+local function trust_repo(name, scripts)
+  local dir = project(name)
+  vim.fn.mkdir(dir .. '/.nvim', 'p')
+  for _, script in ipairs(scripts or { 'init' }) do
+    vim.fn.writefile({
+      ('vim.g.trust_log = (vim.g.trust_log or "") .. "%s:%s "'):format(name, script),
+    }, ('%s/.nvim/%s.lua'):format(dir, script))
+  end
+  return dir
+end
+
+--- Run fn with vim.notify captured and the cwd restored afterwards.
+local function with_notices(fn)
+  local notices, cwd, orig = {}, vim.fn.getcwd(), vim.notify
+  vim.notify = function(msg, level)
+    notices[#notices + 1] = { msg = msg, level = level }
+  end
+  local okay, err = pcall(fn, notices)
+  vim.notify = orig
+  vim.cmd.cd(vim.fn.fnameescape(cwd))
+  vim.g.trust_log = nil
+  assert(okay, err)
+end
+
+test('trust: .nvim/ in an untrusted repository does not run', function()
+  local trust = require('aaron.trust')
+  eq(vim.fs.joinpath(vim.fn.stdpath('state'), 'trusted-repos'), trust.allowlist_file())
+  local dir = trust_repo('untrusted')
+  with_notices(function(notices)
+    vim.cmd.cd(dir .. '/.nvim') -- DirChanged loads the repository's config
+    eq(nil, vim.g.trust_log)
+    eq(1, #notices)
+    ok(notices[1].msg:find(':TrustRepo', 1, true), notices[1].msg)
+    trust.load(dir) -- only one notice per repository per session
+    eq(1, #notices)
+  end)
+end)
+
+test('trust: :TrustRepo adds the resolved path and runs .nvim/*.lua in order', function()
+  local trust = require('aaron.trust')
+  local dir = trust_repo('trusted', { 'b', 'a', 'init' })
+  vim.fn.writefile({ 'not lua' }, dir .. '/.nvim/notes.txt')
+  with_notices(function(notices)
+    vim.cmd.cd(dir)
+    vim.cmd('TrustRepo')
+    eq('trusted:a trusted:b trusted:init ', vim.g.trust_log)
+    ok(vim.tbl_contains(vim.fn.readfile(trust.allowlist_file()), vim.uv.fs_realpath(dir)), 'listed')
+    eq(1, #notices, 'the untrusted notice from cd, nothing else')
+    vim.g.trust_log = nil
+    trust.load(dir)
+    eq(nil, vim.g.trust_log, 'runs once per session')
+  end)
+end)
+
+test('trust: exact paths only, symlinks resolved, errors reported', function()
+  local trust = require('aaron.trust')
+  local parent = vim.fs.joinpath(tmp, 'trust-parent')
+  vim.fn.mkdir(parent, 'p')
+  local child = trust_repo('trust-parent/child')
+  local sub = trust_repo('trust-sub')
+  local link = vim.fs.joinpath(tmp, 'trust-link')
+  assert(vim.uv.fs_symlink(sub, link))
+  local broken = trust_repo('trust-broken')
+  vim.fn.writefile({ 'error("boom")' }, broken .. '/.nvim/init.lua')
+
+  local file = trust.allowlist_file()
+  vim.fn.writefile({ '# comment', '', parent, link, broken }, file)
+  with_notices(function(notices)
+    eq(false, trust.load(child), 'a trusted parent directory does not trust the repository inside it')
+    eq(true, trust.load(sub .. '/.nvim'), 'listed through a symlink, loaded from a subdirectory')
+    eq('trust-sub:init ', vim.g.trust_log)
+    eq(true, trust.load(broken))
+    ok(notices[#notices].msg:find('boom', 1, true) and notices[#notices].level == vim.log.levels.ERROR)
+  end)
+
+  vim.cmd('UntrustRepo ' .. vim.fn.fnameescape(sub))
+  eq({ '# comment', '', parent, broken }, vim.fn.readfile(file))
 end)
 
 -- Markdown -------------------------------------------------------------------

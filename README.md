@@ -61,16 +61,44 @@ venv's Python and calls the venv's beancount for its checks. Neovim runs
 have it, there's no server (and no colors), even if one is installed
 elsewhere.
 
-For multi-file ledgers, put the main file in a `.nvim.lua` at the ledger root
-(a relative path is resolved against the project root):
+For multi-file ledgers, name the main file in the ledger repository's
+`.nvim/init.lua` (a relative path is resolved against the project root), and
+trust the repository (see below):
 
 ```lua
 vim.g.beancount_main = 'main.beancount'
 ```
 
-Neovim asks you to `:trust` that file the first time and again whenever it
-changes. It finds `.nvim.lua` files from the directory you start `nvim` in,
-searching upward.
+## Repository config (`.nvim/`) and trusted repositories
+
+A repository can carry its own Neovim settings in `.nvim/*.lua` at its root.
+They run, in name order, only if the repository's absolute path is in your
+list of trusted repositories, like VS Code's trusted folders:
+
+- `:TrustRepo [dir]` adds the repository containing `dir` (default: the
+  current directory) and runs its `.nvim/` right away.
+- `:UntrustRepo [dir]` removes it. Code it already ran stays in effect until
+  you restart.
+- `:TrustedRepos` opens the list to edit: one absolute path per line, `#`
+  comments. It's at `~/.local/state/nvim/trusted-repos`, outside every
+  repository (set `vim.g.trusted_repos_file` to move it).
+
+How it decides:
+
+- **Which repository:** the git repository (found by its `.git`) that
+  contains the current directory, at startup and whenever the current
+  directory changes. Each runs at most once per session.
+- **Matching:** paths are compared after resolving symlinks and must match
+  exactly, so trusting `~/code` doesn't trust `~/code/foo`.
+- **Not trusted:** a repository with a `.nvim/` gets a one-time notice
+  instead.
+- **Trust is by path, not content:** whatever a trusted repository's `.nvim/`
+  contains runs, including after a `git pull`.
+
+It runs at the end of `init.lua`, before files named on the command line are
+opened, so settings like `vim.g.beancount_main` take effect for them. Neovim's
+own `exrc` (`.nvim.lua`, `.exrc`) is turned off, so this is the only way a
+repository's code runs.
 
 ### A Python project
 
@@ -173,6 +201,7 @@ lsp/beancount.lua                beancount server (the project's beancount-lsp o
 lsp/beancount_outline.lua        in-process server: ledger headers as document symbols
 lsp/{basedpyright,pyright,ty,ruff}.lua   Python servers, project-local only
 lua/aaron/project.lua            finds the project virtualenv and its tools
+lua/aaron/trust.lua              trusted repositories: runs <repo>/.nvim/*.lua
 lua/aaron/quickopen.lua          ⌘P (fzf-lua global picker, or built-in :find fallback)
 lua/aaron/palette.lua            ⌘⇧P command palette
 lua/aaron/beancount/outline.lua  header parser, documentSymbol server, foldexpr, gO sidebar
@@ -221,8 +250,8 @@ beancount-lsp and debugpy (needs `uv`). Neither installs anything globally.
 
 ## Security
 
-- Modelines are off. `exrc` only runs `.nvim.lua` files you've `:trust`ed.
-  Neovim asks again whenever such a file changes.
+- Modelines and `exrc` are off. A repository's `.nvim/` runs only if you've
+  trusted that exact path with `:TrustRepo`.
 - The plugin list is short and pinned by the lockfile, and updates are
   reviewed before they apply. fzf-lua builds `rg`/`fd`/`git` command lines from
   your queries.
@@ -238,6 +267,8 @@ beancount-lsp and debugpy (needs `uv`). Neither installs anything globally.
   not registered. The beancount server is `beancount-lsp` from the ledger's
   virtualenv instead of Homebrew's `beancount-language-server`, with no
   fallback. `:BeanCalc` runs with the project's Python.
+- Repository config comes from `.nvim/*.lua` in trusted repositories (a
+  global allowlist of paths) instead of `exrc`'s `.nvim.lua`.
 - Added Python support: nvim-dap with the project's debugpy, and project-local
   language servers. The doc had listed these as "add later".
 - Without `fzf`, Quick Open falls back to Neovim's built-in fuzzy `:find`.
