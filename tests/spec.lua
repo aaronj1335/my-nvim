@@ -1,0 +1,682 @@
+-- Headless checks for this config. Run them with tests/run.sh, which uses
+-- throwaway XDG directories (the config dir is a symlink to this repo) and
+-- runs:  nvim -u init.lua -l tests/spec.lua
+--
+-- Without extra setup these use stub tools in temporary projects (a real but
+-- empty virtualenv plus shell-script stand-ins for bean-check/bean-doctor/…),
+-- so nothing gets installed. Set TEST_TOOLS_VENV to a virtualenv that has
+-- beancount, beancount-lsp and debugpy (tests/run.sh --with-tools creates one
+-- in the temp directory) to also exercise the real language server and
+-- debugger.
+
+local script = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p')
+local repo = vim.fs.dirname(vim.fs.dirname(script))
+local fixtures = vim.fs.joinpath(repo, 'tests', 'fixtures')
+local tmp = vim.fn.tempname()
+vim.fn.mkdir(tmp, 'p')
+
+local passed, failed, skipped = 0, 0, 0
+
+local function reset()
+  pcall(vim.cmd, 'silent! tabonly!')
+  pcall(vim.cmd, 'silent! only!')
+  pcall(vim.cmd, 'silent! lclose')
+  vim.cmd('silent! enew!')
+end
+
+local function test(name, fn)
+  reset()
+  local ok, err = xpcall(fn, debug.traceback)
+  if ok then
+    passed = passed + 1
+    print('ok    ' .. name)
+  else
+    failed = failed + 1
+    print('FAIL  ' .. name .. '\n' .. tostring(err))
+  end
+end
+
+local function skip(name, why)
+  skipped = skipped + 1
+  print(('skip  %s (%s)'):format(name, why))
+end
+
+local function eq(expected, actual, what)
+  if not vim.deep_equal(expected, actual) then
+    error(
+      ('%s\n  expected: %s\n  actual:   %s'):format(what or 'values differ', vim.inspect(expected), vim.inspect(actual)),
+      2
+    )
+  end
+end
+
+local function ok(value, what)
+  if not value then
+    error(what or 'expected a true value', 2)
+  end
+end
+
+local function wait_for(cond, ms, what)
+  if not vim.wait(ms or 5000, cond, 20) then
+    error('timed out waiting for ' .. (what or 'condition'), 2)
+  end
+end
+
+--- A temporary project with the fixtures and a `.git` (the project boundary).
+local function project(name)
+  local dir = vim.fs.joinpath(tmp, name)
+  vim.fn.mkdir(dir .. '/.git', 'p')
+  for _, f in ipairs({ 'main.beancount', 'broken.beancount', 'notes.md' }) do
+    vim.fn.writefile(vim.fn.readfile(vim.fs.joinpath(fixtures, f)), vim.fs.joinpath(dir, f))
+  end
+  return dir
+end
+
+--- An empty virtualenv in `dir/.venv` plus stub executables in its bin/.
+local function venv(dir, stubs)
+  local path = dir .. '/.venv'
+  local res = vim.system({ 'python3', '-m', 'venv', '--without-pip', path }):wait()
+  assert(res.code == 0, res.stderr)
+  for exe, body in pairs(stubs or {}) do
+    local file = path .. '/bin/' .. exe
+    vim.fn.writefile({ '#!/bin/sh', body }, file)
+    assert(vim.uv.fs_chmod(file, tonumber('755', 8)))
+  end
+  return path
+end
+
+local function site_packages(venv_path)
+  return assert(vim.fn.glob(venv_path .. '/lib/python*/site-packages', true, true)[1])
+end
+
+local function titles(buf)
+  local out = {}
+  for _, item in ipairs(require('aaron.palette').items(buf)) do
+    out[item.title] = item.key
+  end
+  return out
+end
+
+local K = vim.lsp.protocol.SymbolKind
+
+-- Startup ----------------------------------------------------------------------
+
+test('startup: no errors, plugins installed at the locked revisions', function()
+  eq('', vim.v.errmsg, 'v:errmsg after startup')
+  eq(',', vim.g.mapleader)
+  eq('nordfox', vim.g.colors_name)
+
+  local lock = vim.json.decode(table.concat(vim.fn.readfile(repo .. '/nvim-pack-lock.json'), '\n'))
+  local installed = {}
+  for _, p in ipairs(vim.pack.get(nil, { info = false })) do
+    installed[p.spec.name] = p
+  end
+  for name, data in pairs(lock.plugins) do
+    ok(installed[name], name .. ' is not installed')
+    eq(data.rev, installed[name].rev, name .. ' revision')
+    ok(installed[name].active, name .. ' is not active')
+  end
+  ok(vim.fn.exists(':DapContinue') == 0, 'nvim-dap is loaded at startup')
+end)
+
+test('options carried over from vimrc and VS Code', function()
+  ok(vim.o.ignorecase and vim.o.smartcase, 'ignorecase/smartcase')
+  eq({ true, 2, 3 }, { vim.o.expandtab, vim.o.shiftwidth, vim.o.scrolloff })
+  ok(vim.o.undofile and not vim.o.equalalways and not vim.o.number, 'undofile/noequalalways/nonumber')
+  eq('tab:▸ ,trail:·', vim.o.listchars)
+  ok(vim.o.list and not vim.o.modeline and not vim.o.exrc, 'list/nomodeline/noexrc')
+  eq('ver:1,hor:2', vim.o.mousescroll)
+end)
+
+test('keymaps: Cmd-P, Cmd-Shift-P and their leader fallbacks', function()
+  for lhs, desc in pairs({
+    ['<D-p>'] = 'Quick open',
+    ['<leader>p'] = 'Quick open',
+    ['<D-S-p>'] = 'Command palette',
+    ['<D-P>'] = 'Command palette',
+    ['<leader>P'] = 'Command palette',
+    ['<leader>e'] = 'Toggle file tree',
+  }) do
+    eq(desc, vim.fn.maparg(lhs, 'n', false, true).desc, lhs)
+  end
+  eq(vim.keycode('<C-r>'), vim.keycode(vim.fn.maparg('U', 'n')), 'U')
+  eq(vim.keycode('<C-^>'), vim.keycode(vim.fn.maparg('<leader>b', 'n')), '<leader>b')
+  eq('gj', vim.fn.maparg('j', 'n'))
+end)
+
+test('quick open: fzf-lua with fzf, fuzzy :find without it', function()
+  local qo = require('aaron.quickopen')
+  if vim.fn.executable('fzf') == 1 then
+    ok(qo.has_fzf(), 'fzf-lua is used when fzf is installed')
+    ok(require('fzf-lua.providers.ui_select').is_registered(), 'fzf-lua is the vim.ui.select UI')
+  else
+    eq(false, qo.has_fzf())
+    eq('v:lua.AaronFind', vim.o.findfunc)
+  end
+  -- The fallback finder works either way; cwd is this repository.
+  local matches = qo.find('palua')
+  eq('lua/aaron/palette.lua', matches[1])
+  ok(vim.tbl_contains(qo.find(''), 'init.lua'), 'empty query lists files')
+end)
+
+test('palette: formats rows as title + key', function()
+  local palette = require('aaron.palette')
+  eq('Abc         ,c', palette.format({ title = 'Abc', key = ',c' }, 10))
+  eq('Find files', palette.format({ title = 'Find files', key = '' }, 10))
+  local t = titles(0)
+  eq('', t['Find files'])
+  eq(',e', t['Toggle file tree'])
+end)
+
+-- Beancount: outline ---------------------------------------------------------
+
+test('outline: symbols mirror the VS Code extension', function()
+  local outline = require('aaron.beancount.outline')
+  local symbols = outline.symbols(vim.fn.readfile(fixtures .. '/main.beancount'))
+  local function shape(list)
+    return vim.tbl_map(function(s)
+      return { s.name, s.kind, s.range.start.line, s.range['end'].line, shape(s.children) }
+    end, list)
+  end
+  eq({
+    {
+      'Assets',
+      K.Class,
+      2,
+      17,
+      {
+        { 'Cash', K.Function, 3, 4, {} },
+        { 'Bank', K.Function, 5, 11, { { 'Checking', K.Function, 7, 11, {} } } },
+        { 'Vanguard', K.Function, 12, 17, {} },
+      },
+    },
+    { 'Statements', K.Constant, 18, 21, { { '2026-01 statement', K.Constant, 19, 21, {} } } },
+    { 'Expenses', K.Class, 22, 25, {} },
+  }, shape(symbols))
+  eq({ start = { line = 2, character = 2 }, ['end'] = { line = 2, character = 8 } }, symbols[1].selectionRange)
+  eq({ line = 4, character = 31 }, symbols[1].children[1].range['end'])
+  eq({ line = 25, character = 11 }, symbols[3].range['end'])
+end)
+
+test('outline: served to Neovim as LSP document symbols', function()
+  vim.cmd.edit(fixtures .. '/main.beancount')
+  local buf = vim.api.nvim_get_current_buf()
+  eq('beancount', vim.bo[buf].filetype)
+  wait_for(function()
+    return #vim.lsp.get_clients({ bufnr = buf, name = 'beancount_outline' }) == 1
+  end, 3000, 'beancount_outline client')
+  local client = vim.lsp.get_clients({ bufnr = buf, name = 'beancount_outline' })[1]
+  eq('utf-8', client.offset_encoding)
+  local res = vim.lsp.buf_request_sync(buf, 'textDocument/documentSymbol', {
+    textDocument = vim.lsp.util.make_text_document_params(buf),
+  }, 3000)
+  local symbols = res[client.id].result
+  eq({ 'Assets', 'Statements', 'Expenses' }, vim.tbl_map(function(s)
+    return s.name
+  end, symbols))
+  eq({ 'Cash', 'Bank', 'Vanguard' }, vim.tbl_map(function(s)
+    return s.name
+  end, symbols[1].children))
+  eq(nil, symbols[1].level, 'internal fields are not sent')
+end)
+
+test('outline: gO opens a 32-column sidebar without statements', function()
+  vim.cmd.edit(fixtures .. '/main.beancount')
+  local ledger_win = vim.api.nvim_get_current_win()
+  vim.api.nvim_win_set_cursor(ledger_win, { 16, 0 })
+  local gO = vim.fn.maparg('gO', 'n', false, true)
+  eq(1, gO.buffer, 'gO is buffer-local')
+  gO.callback()
+  local win = vim.api.nvim_get_current_win()
+  ok(win ~= ledger_win, 'focus moves to the sidebar')
+  eq('quickfix', vim.bo.buftype)
+  eq(32, vim.api.nvim_win_get_width(win))
+  eq(
+    { 'Assets', '  Cash', '  Bank', '    Checking', '  Vanguard', 'Expenses' },
+    vim.api.nvim_buf_get_lines(0, 0, -1, false)
+  )
+  eq(5, vim.api.nvim_win_get_cursor(win)[1], 'cursor on the section containing line 16')
+  eq(13, vim.fn.getloclist(ledger_win)[5].lnum)
+end)
+
+test('outline: header folds', function()
+  vim.cmd.edit(fixtures .. '/main.beancount')
+  eq('expr', vim.wo.foldmethod)
+  eq(99, vim.wo.foldlevel)
+  local levels = {}
+  for lnum = 1, 26 do
+    levels[lnum] = vim.fn.foldlevel(lnum)
+  end
+  eq({ 0, 0, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 1, 1, 1, 1 }, levels)
+  eq('; %s', vim.bo.commentstring)
+end)
+
+-- Beancount: gating on the project environment -------------------------------
+
+test('project env: nearest .venv, stops at .git and never uses ~/.venv', function()
+  local project_env = require('aaron.project')
+  local home = vim.fs.joinpath(tmp, 'home')
+  venv(home) -- ~/.venv
+  vim.fn.mkdir(home .. '/ledger/sub', 'p')
+  vim.fn.writefile({ '' }, home .. '/ledger/sub/x.beancount')
+  local saved = vim.env.HOME
+  vim.env.HOME = home
+  local okay, err = pcall(function()
+    vim.cmd.edit(home .. '/ledger/sub/x.beancount')
+    eq(nil, project_env.env(0), '~/.venv is not a project environment')
+    -- $HOME through a symlink (as on macOS, where /var is a symlink).
+    local link = vim.fs.joinpath(tmp, 'home-link')
+    assert(vim.uv.fs_symlink(home, link))
+    vim.env.HOME = link
+    eq(nil, project_env.env(0), '~/.venv is not a project environment via a symlinked $HOME')
+    vim.env.HOME = home
+    venv(home .. '/ledger')
+    eq(vim.uv.fs_realpath(home .. '/ledger'), project_env.env(0).root)
+    vim.fn.mkdir(home .. '/ledger/sub/.git', 'p')
+    eq(nil, project_env.env(0), 'search stops at .git')
+  end)
+  vim.env.HOME = saved
+  assert(okay, err)
+end)
+
+test('beancount: no commands and no server without beancount in the project', function()
+  local dir = project('no-venv')
+  vim.cmd.edit(dir .. '/main.beancount')
+  local buf = vim.api.nvim_get_current_buf()
+  eq(0, vim.fn.exists(':BeanCalc'))
+  eq(0, vim.fn.exists(':BeanDoctor'))
+  eq('', vim.fn.maparg('<leader>c', 'n'))
+  eq('', vim.fn.maparg('<leader>d', 'n'))
+  ok(vim.fn.maparg('gO', 'n') ~= '', 'the outline needs nothing')
+  vim.wait(200)
+  eq(0, #vim.lsp.get_clients({ bufnr = buf, name = 'beancount' }))
+  local t = titles(buf)
+  eq(nil, t['Beancount: calculate line, copy result'])
+  eq('gO', t['Beancount: outline sidebar'])
+end)
+
+local stub_dir
+
+test('beancount: commands appear when the project venv has beancount', function()
+  stub_dir = project('stub-venv')
+  venv(stub_dir, { ['bean-check'] = 'exit 0', ['bean-doctor'] = 'echo "doctor $*"' })
+  vim.cmd.edit(stub_dir .. '/main.beancount')
+  local buf = vim.api.nvim_get_current_buf()
+  eq(2, vim.fn.exists(':BeanCalc'))
+  eq(2, vim.fn.exists(':BeanDoctor'))
+  eq('<Cmd>BeanCalc<CR>', vim.fn.maparg('<leader>c', 'n'))
+  local t = titles(buf)
+  eq(',c', t['Beancount: calculate line, copy result'])
+  eq(',d', t['Beancount: bean-doctor context'])
+  -- The venv has beancount but not beancount-lsp, so no server starts.
+  vim.wait(200)
+  eq(0, #vim.lsp.get_clients({ bufnr = buf, name = 'beancount' }))
+end)
+
+test('beancount: the server comes only from the project venv, never PATH', function()
+  local dir = project('lsp-path')
+  local env = venv(dir)
+  vim.cmd.edit(dir .. '/main.beancount')
+  local buf = vim.api.nvim_get_current_buf()
+  local function root()
+    local got
+    vim.lsp.config.beancount.root_dir(buf, function(r)
+      got = r
+    end)
+    return got
+  end
+  -- A beancount-lsp on PATH (here: a stub dir prepended to $PATH) is ignored.
+  local bin = vim.fs.joinpath(tmp, 'global-bin')
+  vim.fn.mkdir(bin, 'p')
+  vim.fn.writefile({ '#!/bin/sh' }, bin .. '/beancount-lsp')
+  vim.uv.fs_chmod(bin .. '/beancount-lsp', tonumber('755', 8))
+  local saved = vim.env.PATH
+  vim.env.PATH = bin .. ':' .. saved
+  local okay, err = pcall(function()
+    eq(nil, root(), 'beancount-lsp on PATH must not activate the server')
+    -- Stub only; checked through root_dir, never started.
+    vim.fn.writefile({ '#!/bin/sh' }, env .. '/bin/beancount-lsp')
+    vim.uv.fs_chmod(env .. '/bin/beancount-lsp', tonumber('755', 8))
+    eq(vim.uv.fs_realpath(dir), root())
+  end)
+  vim.env.PATH = saved
+  assert(okay, err)
+end)
+
+test('beancount: :BeanCalc rewrites the line and copies the result', function()
+  vim.cmd.edit(stub_dir .. '/main.beancount')
+  local reg = vim.fn.has('clipboard') == 1 and '+' or '"'
+  vim.api.nvim_win_set_cursor(0, { 26, 0 })
+  vim.cmd('BeanCalc')
+  eq('; 0.1 + 0.2 = 0.3', vim.api.nvim_get_current_line())
+  eq('0.3', vim.fn.getreg(reg))
+  vim.api.nvim_win_set_cursor(0, { 16, 0 })
+  vim.cmd('BeanCalc')
+  eq('  Assets:Vanguard:IRA 10.673 VFIFXG {127.64 USD} ; = 1362.30172', vim.api.nvim_get_current_line())
+  eq('1362.30172', vim.fn.getreg(reg))
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  local okay, err = pcall(vim.cmd, 'BeanCalc')
+  ok(not okay and tostring(err):find('parse error', 1, true), 'error reported: ' .. tostring(err))
+  eq('option "title" "Test ledger"', vim.api.nvim_get_current_line())
+end)
+
+test('beancount: :BeanDoctor shows bean-doctor output in a scratch tab', function()
+  vim.cmd.edit(stub_dir .. '/main.beancount')
+  local file = vim.api.nvim_buf_get_name(0)
+  local function run(cmd, suffix)
+    local tabs = #vim.api.nvim_list_tabpages()
+    vim.cmd(cmd)
+    wait_for(function()
+      return #vim.api.nvim_list_tabpages() == tabs + 1
+    end, 5000, 'scratch tab for ' .. cmd)
+    ok(vim.endswith(vim.api.nvim_buf_get_name(0), suffix), vim.api.nvim_buf_get_name(0))
+    eq('', vim.bo.filetype)
+    eq('nofile', vim.bo.buftype)
+    local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+    vim.cmd.tabclose()
+    return lines
+  end
+  vim.api.nvim_win_set_cursor(0, { 15, 0 })
+  eq({ ('doctor context %s %s:15'):format(file, file) }, run('BeanDoctor', 'main.context.15.beancount'))
+  eq({ ('doctor linked %s %s:15'):format(file, file) }, run('BeanDoctor linked', 'main.linked.15.beancount'))
+  eq({ ('doctor region %s %s:9:11'):format(file, file) }, run('9,11BeanDoctor region', 'main.region.9-11.beancount'))
+end)
+
+test('beancount: vim.g.beancount_main is resolved against the project root', function()
+  vim.g.beancount_main = 'main.beancount'
+  local okay, err = pcall(function()
+    eq(stub_dir .. '/main.beancount', require('aaron.beancount').main_file(stub_dir, 'other'))
+  end)
+  vim.g.beancount_main = nil
+  assert(okay, err)
+  eq('other', require('aaron.beancount').main_file(stub_dir, 'other'))
+end)
+
+-- Python: language servers and debugger, gated on the project venv -----------
+
+test('python: language servers only from the project venv, one type checker', function()
+  local dir = project('py-lsp')
+  vim.fn.writefile({ 'print(1)' }, dir .. '/app.py')
+  local env = venv(dir)
+  vim.cmd.edit(dir .. '/app.py')
+  local buf = vim.api.nvim_get_current_buf()
+  local function root_of(name)
+    local root
+    vim.lsp.config[name].root_dir(buf, function(r)
+      root = r
+    end)
+    return root
+  end
+  for _, name in ipairs({ 'basedpyright', 'pyright', 'ty', 'ruff' }) do
+    eq(nil, root_of(name), name .. ' without its executable')
+  end
+  -- Stubs only; they're checked through root_dir, never started.
+  for _, exe in ipairs({ 'basedpyright-langserver', 'ty', 'ruff' }) do
+    vim.fn.writefile({ '#!/bin/sh' }, env .. '/bin/' .. exe)
+    vim.uv.fs_chmod(env .. '/bin/' .. exe, tonumber('755', 8))
+  end
+  eq(vim.uv.fs_realpath(dir), root_of('basedpyright'))
+  eq(nil, root_of('pyright'))
+  eq(nil, root_of('ty'), 'only the preferred type checker')
+  eq(vim.uv.fs_realpath(dir), root_of('ruff'))
+end)
+
+test('project env: lsp_cmd runs the venv executable with exactly the given args', function()
+  local dir = project('lsp-cmd')
+  local out = dir .. '/argv'
+  venv(dir, { server = ('printf "%%s\\n" "$0" "$@" > %s; printf "%%s\\n" "$VIRTUAL_ENV" >> %s'):format(out, out) })
+  local rpc = require('aaron.project').lsp_cmd('server', { '--stdio' })({}, { root_dir = dir })
+  wait_for(function()
+    return vim.uv.fs_stat(out) ~= nil and #vim.fn.readfile(out) == 3
+  end, 5000, 'stub server to run')
+  rpc.terminate()
+  eq({ dir .. '/.venv/bin/server', '--stdio', dir .. '/.venv' }, vim.fn.readfile(out))
+end)
+
+test('python: :Debug and F-keys only with debugpy in the project', function()
+  local dir = project('py-debug')
+  vim.fn.writefile({ 'print(1)' }, dir .. '/app.py')
+  local env = venv(dir)
+  vim.cmd.edit(dir .. '/app.py')
+  eq(0, vim.fn.exists(':Debug'))
+  eq('', vim.fn.maparg('<F5>', 'n'))
+  vim.fn.mkdir(site_packages(env) .. '/debugpy', 'p')
+  vim.fn.writefile({}, site_packages(env) .. '/debugpy/__init__.py')
+  vim.bo.filetype = 'python' -- re-run the ftplugin
+  eq(2, vim.fn.exists(':Debug'))
+  eq('Debug: start/continue', vim.fn.maparg('<F5>', 'n', false, true).desc)
+  eq('Debug: toggle breakpoint', vim.fn.maparg('<F9>', 'n', false, true).desc)
+  eq(0, vim.fn.exists(':DapContinue'), 'nvim-dap still not loaded')
+end)
+
+-- Trusted repositories ---------------------------------------------------------
+
+--- A git repository whose .nvim/ scripts append their name to vim.g.trust_log.
+local function trust_repo(name, scripts)
+  local dir = project(name)
+  vim.fn.mkdir(dir .. '/.nvim', 'p')
+  for _, script in ipairs(scripts or { 'init' }) do
+    vim.fn.writefile({
+      ('vim.g.trust_log = (vim.g.trust_log or "") .. "%s:%s "'):format(name, script),
+    }, ('%s/.nvim/%s.lua'):format(dir, script))
+  end
+  return dir
+end
+
+--- Run fn with vim.notify captured and the cwd restored afterwards.
+local function with_notices(fn)
+  local notices, cwd, orig = {}, vim.fn.getcwd(), vim.notify
+  vim.notify = function(msg, level)
+    notices[#notices + 1] = { msg = msg, level = level }
+  end
+  local okay, err = pcall(fn, notices)
+  vim.notify = orig
+  vim.cmd.cd(vim.fn.fnameescape(cwd))
+  vim.g.trust_log = nil
+  assert(okay, err)
+end
+
+test('trust: .nvim/ in an untrusted repository does not run', function()
+  local trust = require('aaron.trust')
+  eq(vim.fs.joinpath(vim.fn.stdpath('state'), 'trusted-repos'), trust.allowlist_file())
+  local dir = trust_repo('untrusted')
+  with_notices(function(notices)
+    vim.cmd.cd(dir .. '/.nvim') -- DirChanged loads the repository's config
+    eq(nil, vim.g.trust_log)
+    eq(1, #notices)
+    ok(notices[1].msg:find(':TrustRepo', 1, true), notices[1].msg)
+    trust.load(dir) -- only one notice per repository per session
+    eq(1, #notices)
+  end)
+end)
+
+test('trust: :TrustRepo adds the resolved path and runs .nvim/*.lua in order', function()
+  local trust = require('aaron.trust')
+  local dir = trust_repo('trusted', { 'b', 'a', 'init' })
+  vim.fn.writefile({ 'not lua' }, dir .. '/.nvim/notes.txt')
+  with_notices(function(notices)
+    vim.cmd.cd(dir)
+    vim.cmd('TrustRepo')
+    eq('trusted:a trusted:b trusted:init ', vim.g.trust_log)
+    ok(vim.tbl_contains(vim.fn.readfile(trust.allowlist_file()), vim.uv.fs_realpath(dir)), 'listed')
+    eq(1, #notices, 'the untrusted notice from cd, nothing else')
+    vim.g.trust_log = nil
+    trust.load(dir)
+    eq(nil, vim.g.trust_log, 'runs once per session')
+  end)
+end)
+
+test('trust: exact paths only, symlinks resolved, errors reported', function()
+  local trust = require('aaron.trust')
+  local parent = vim.fs.joinpath(tmp, 'trust-parent')
+  vim.fn.mkdir(parent, 'p')
+  local child = trust_repo('trust-parent/child')
+  local sub = trust_repo('trust-sub')
+  local link = vim.fs.joinpath(tmp, 'trust-link')
+  assert(vim.uv.fs_symlink(sub, link))
+  local broken = trust_repo('trust-broken')
+  vim.fn.writefile({ 'error("boom")' }, broken .. '/.nvim/init.lua')
+
+  local file = trust.allowlist_file()
+  vim.fn.writefile({ '# comment', '', parent, link, broken }, file)
+  with_notices(function(notices)
+    eq(false, trust.load(child), 'a trusted parent directory does not trust the repository inside it')
+    eq(true, trust.load(sub .. '/.nvim'), 'listed through a symlink, loaded from a subdirectory')
+    eq('trust-sub:init ', vim.g.trust_log)
+    eq(true, trust.load(broken))
+    ok(notices[#notices].msg:find('boom', 1, true) and notices[#notices].level == vim.log.levels.ERROR)
+  end)
+
+  vim.cmd('UntrustRepo ' .. vim.fn.fnameescape(sub))
+  eq({ '# comment', '', parent, broken }, vim.fn.readfile(file))
+end)
+
+-- Markdown -------------------------------------------------------------------
+
+test('markdown: spell, built-in gO, :MarkdownPreview only with pandoc', function()
+  local dir = project('md')
+  vim.cmd.edit(dir .. '/notes.md')
+  ok(vim.wo.spell, 'spell')
+  ok(vim.fn.maparg('gO', 'n') ~= '', 'built-in gO')
+  if vim.fn.executable('pandoc') == 0 then
+    eq(0, vim.fn.exists(':MarkdownPreview'))
+    return
+  end
+  eq(2, vim.fn.exists(':MarkdownPreview'))
+  eq(',m', titles(0)['Markdown: preview in browser (pandoc)'])
+  local opened
+  local orig = vim.ui.open
+  vim.ui.open = function(path)
+    opened = path
+  end
+  local okay, err = pcall(function()
+    vim.cmd('MarkdownPreview')
+    wait_for(function()
+      return opened ~= nil
+    end, 10000, 'vim.ui.open')
+  end)
+  vim.ui.open = orig
+  assert(okay, err)
+  local html = table.concat(vim.fn.readfile(opened), '\n')
+  ok(html:find('<title>notes</title>', 1, true), 'title')
+  ok(html:find('<em>markdown</em>', 1, true), 'body')
+  ok(html:find('<base href="' .. vim.uri_from_fname(vim.fs.dirname(vim.api.nvim_buf_get_name(0))) .. '/">', 1, true), 'base href')
+end)
+
+-- Saving -----------------------------------------------------------------------
+
+test('saving trims trailing whitespace, except in markdown', function()
+  local dir = project('ws')
+  vim.cmd.edit(dir .. '/a.txt')
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'foo  ', 'bar\t', 'baz' })
+  vim.cmd('silent write')
+  eq({ 'foo', 'bar', 'baz' }, vim.fn.readfile(dir .. '/a.txt'))
+  vim.cmd.edit(dir .. '/notes.md')
+  vim.cmd('silent write')
+  ok(vim.fn.readfile(dir .. '/notes.md')[3]:match('  $'), 'markdown keeps the hard line break')
+end)
+
+test('autosave writes after a second and leaves the cursor line alone', function()
+  local dir = project('autosave')
+  vim.cmd.edit(dir .. '/b.txt')
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'one  ', 'two  ' })
+  vim.api.nvim_win_set_cursor(0, { 2, 0 })
+  vim.api.nvim_exec_autocmds('TextChanged', { buffer = 0 })
+  ok(vim.bo.modified, 'not saved immediately')
+  wait_for(function()
+    return not vim.bo.modified
+  end, 3000, 'autosave')
+  eq({ 'one', 'two  ' }, vim.fn.readfile(dir .. '/b.txt'))
+end)
+
+test('writing a #! script makes it executable', function()
+  local dir = project('chmod')
+  vim.cmd.edit(dir .. '/run')
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { '#!/usr/bin/env sh', 'echo hi' })
+  vim.cmd('silent write')
+  wait_for(function()
+    return vim.uv.fs_access(dir .. '/run', 'X')
+  end, 3000, 'chmod +x')
+end)
+
+test('netrw: :Lexplore is a 30-column tree on the left', function()
+  vim.cmd('Lexplore')
+  eq('netrw', vim.bo.filetype)
+  eq(30, vim.api.nvim_win_get_width(0))
+  eq(1, vim.fn.win_screenpos(0)[2], 'leftmost column')
+  vim.cmd('Lexplore')
+  eq(1, #vim.api.nvim_tabpage_list_wins(0))
+end)
+
+-- Real tools (optional) ------------------------------------------------------
+
+local tools = vim.env.TEST_TOOLS_VENV
+if not tools or tools == '' then
+  skip('beancount language server and debugpy', 'set TEST_TOOLS_VENV, or run tests/run.sh --with-tools')
+else
+  local real_dir = project('real-tools')
+  assert(vim.uv.fs_symlink(tools, real_dir .. '/.venv'))
+
+  test('beancount LSP: diagnostics for a broken ledger', function()
+    vim.cmd.edit(real_dir .. '/broken.beancount')
+    local buf = vim.api.nvim_get_current_buf()
+    wait_for(function()
+      return #vim.lsp.get_clients({ bufnr = buf, name = 'beancount' }) == 1
+    end, 10000, 'beancount client')
+    wait_for(function()
+      return #vim.diagnostic.get(buf) > 0
+    end, 30000, 'diagnostics')
+    local messages = vim.tbl_map(function(d)
+      return d.message
+    end, vim.diagnostic.get(buf))
+    ok(table.concat(messages, '\n'):find('Expenses:Food', 1, true), vim.inspect(messages))
+  end)
+
+  test('beancount LSP: semantic tokens are highlighted', function()
+    vim.cmd.edit(real_dir .. '/main.beancount')
+    local buf = vim.api.nvim_get_current_buf()
+    local function types_at(row, col)
+      return vim.tbl_map(function(t)
+        return t.type
+      end, vim.lsp.semantic_tokens.get_at_pos(buf, row, col) or {})
+    end
+    -- line 5: `2026-01-01 open Assets:Cash USD`
+    wait_for(function()
+      return #types_at(4, 0) > 0
+    end, 20000, 'semantic tokens')
+    ok(vim.tbl_contains(types_at(4, 0), 'number'), 'date: ' .. vim.inspect(types_at(4, 0)))
+    ok(#types_at(4, 11) > 0, 'directive keyword')
+    ok(#types_at(4, 28) > 0, 'currency')
+    local client = vim.lsp.get_clients({ bufnr = buf, name = 'beancount' })[1]
+    for _, type in ipairs(client.server_capabilities.semanticTokensProvider.legend.tokenTypes) do
+      local hl = vim.api.nvim_get_hl(0, { name = '@lsp.type.' .. type, link = false })
+      ok(next(hl) ~= nil, '@lsp.type.' .. type .. ' has no colors')
+    end
+  end)
+
+  test('debugpy from the project venv: :Debug stops at a breakpoint', function()
+    vim.fn.writefile({ 'x = 1', 'y = x + 1', 'print(y)' }, real_dir .. '/prog.py')
+    vim.cmd.edit(real_dir .. '/prog.py')
+    eq(2, vim.fn.exists(':Debug'))
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    vim.fn.maparg('<F9>', 'n', false, true).callback()
+    vim.cmd('Debug')
+    local dap = require('dap')
+    wait_for(function()
+      local session = dap.session()
+      return session ~= nil and session.stopped_thread_id ~= nil
+    end, 30000, 'stopped at the breakpoint')
+    dap.terminate()
+    wait_for(function()
+      return dap.session() == nil
+    end, 10000, 'session ended')
+  end)
+end
+
+-- Summary ----------------------------------------------------------------------
+
+print(('\n%d passed, %d failed, %d skipped'):format(passed, failed, skipped))
+vim.fn.delete(tmp, 'rf')
+if failed > 0 then
+  error(('%d check(s) failed'):format(failed), 0)
+end

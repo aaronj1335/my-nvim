@@ -1,0 +1,26 @@
+option "title" "Test ledger"
+option "operating_currency" "USD"
+* Assets
+** Cash
+2026-01-01 open Assets:Cash USD
+** Bank
+2026-01-01 open Assets:Bank USD
+*** Checking
+2026-01-02 * "Opening balance"
+  Assets:Bank  100.00 USD
+  Equity:Opening
+
+** Vanguard
+2026-01-01 open Assets:Vanguard:IRA
+2026-01-03 * "Buy fund"
+  Assets:Vanguard:IRA 10.673 VFIFXG {127.64 USD}
+  Equity:Opening
+
+* Statements
+** 2026-01 statement
+2026-01-31 balance Assets:Bank 100.00 USD
+
+* Expenses
+2026-01-01 open Expenses:Food USD
+2026-01-01 open Equity:Opening
+; 0.1 + 0.2
