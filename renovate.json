@@ -1,0 +1,29 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "dependencyDashboard": true,
+  "schedule": ["before 6am on monday"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Global editor tools pinned in editor-versions.env",
+      "managerFilePatterns": ["/^editor-versions\\.env$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n[A-Z0-9_]+_VERSION=(?<currentValue>\\S+)"
+      ]
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Only vX.Y.Z-style releases count (skips Neovim's nightly/stable tags)",
+      "matchManagers": ["custom.regex"],
+      "extractVersion": "^v?(?<version>\\d+(\\.\\d+)+)$",
+      "versioning": "loose"
+    },
+    {
+      "matchManagers": ["custom.regex"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "editor tools"
+    }
+  ]
+}
