@@ -264,8 +264,14 @@ test('project env: nearest .venv, stops at .git and never uses ~/.venv', functio
   local okay, err = pcall(function()
     vim.cmd.edit(home .. '/ledger/sub/x.beancount')
     eq(nil, project_env.env(0), '~/.venv is not a project environment')
+    -- $HOME through a symlink (as on macOS, where /var is a symlink).
+    local link = vim.fs.joinpath(tmp, 'home-link')
+    assert(vim.uv.fs_symlink(home, link))
+    vim.env.HOME = link
+    eq(nil, project_env.env(0), '~/.venv is not a project environment via a symlinked $HOME')
+    vim.env.HOME = home
     venv(home .. '/ledger')
-    eq(home .. '/ledger', project_env.env(0).root)
+    eq(vim.uv.fs_realpath(home .. '/ledger'), project_env.env(0).root)
     vim.fn.mkdir(home .. '/ledger/sub/.git', 'p')
     eq(nil, project_env.env(0), 'search stops at .git')
   end)
@@ -331,7 +337,7 @@ test('beancount: the server comes only from the project venv, never PATH', funct
     -- Stub only; checked through root_dir, never started.
     vim.fn.writefile({ '#!/bin/sh' }, env .. '/bin/beancount-lsp')
     vim.uv.fs_chmod(env .. '/bin/beancount-lsp', tonumber('755', 8))
-    eq(dir, root())
+    eq(vim.uv.fs_realpath(dir), root())
   end)
   vim.env.PATH = saved
   assert(okay, err)
@@ -409,10 +415,10 @@ test('python: language servers only from the project venv, one type checker', fu
     vim.fn.writefile({ '#!/bin/sh' }, env .. '/bin/' .. exe)
     vim.uv.fs_chmod(env .. '/bin/' .. exe, tonumber('755', 8))
   end
-  eq(dir, root_of('basedpyright'))
+  eq(vim.uv.fs_realpath(dir), root_of('basedpyright'))
   eq(nil, root_of('pyright'))
   eq(nil, root_of('ty'), 'only the preferred type checker')
-  eq(dir, root_of('ruff'))
+  eq(vim.uv.fs_realpath(dir), root_of('ruff'))
 end)
 
 test('project env: lsp_cmd runs the venv executable with exactly the given args', function()
@@ -554,7 +560,7 @@ test('markdown: spell, built-in gO, :MarkdownPreview only with pandoc', function
   local html = table.concat(vim.fn.readfile(opened), '\n')
   ok(html:find('<title>notes</title>', 1, true), 'title')
   ok(html:find('<em>markdown</em>', 1, true), 'body')
-  ok(html:find('<base href="' .. vim.uri_from_fname(dir) .. '/">', 1, true), 'base href')
+  ok(html:find('<base href="' .. vim.uri_from_fname(vim.fs.dirname(vim.api.nvim_buf_get_name(0))) .. '/">', 1, true), 'base href')
 end)
 
 -- Saving -----------------------------------------------------------------------

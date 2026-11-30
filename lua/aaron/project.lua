@@ -60,8 +60,12 @@ end
 --- @return aaron.ProjectEnv?
 function M.env(buf)
   buf = buf or vim.api.nvim_get_current_buf()
+  -- Compare resolved paths: on macOS /var and /tmp are symlinks, and a
+  -- symlinked $HOME would otherwise never match and ~/.venv would count.
   local home = uv.os_homedir()
+  home = home and (uv.fs_realpath(home) or home)
   local dir = start_dir(buf)
+  dir = uv.fs_realpath(dir) or dir
   while dir and dir ~= '/' and dir ~= home do
     if home and vim.startswith(home, dir .. '/') then
       return nil -- an ancestor of $HOME
