@@ -1,0 +1,59 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            nvim: nvim-linux-x86_64
+          - os: macos-latest
+            nvim: nvim-macos-arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: astral-sh/setup-uv@v6
+
+      # The version comes from the same pin file Renovate updates.
+      - name: Install Neovim
+        run: |
+          version="$(sed -n 's/^NVIM_VERSION=//p' editor-versions.env)"
+          curl -fsSL "https://github.com/neovim/neovim/releases/download/v${version}/${{ matrix.nvim }}.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/${{ matrix.nvim }}/bin" >> "$GITHUB_PATH"
+
+      - name: Install pandoc and fzf
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq pandoc fzf
+          else
+            brew install pandoc fzf
+          fi
+
+      - name: Versions
+        run: |
+          nvim --version | head -1
+          python3 --version
+          pandoc --version | head -1
+          fzf --version
+
+      - name: Tests
+        run: tests/run.sh --with-tools

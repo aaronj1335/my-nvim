@@ -144,6 +144,21 @@ test('keymaps: Cmd-P, Cmd-Shift-P and their leader fallbacks', function()
   eq('gj', vim.fn.maparg('j', 'n'))
 end)
 
+test('quick open: fzf-lua with fzf, fuzzy :find without it', function()
+  local qo = require('aaron.quickopen')
+  if vim.fn.executable('fzf') == 1 then
+    ok(qo.has_fzf(), 'fzf-lua is used when fzf is installed')
+    ok(require('fzf-lua.providers.ui_select').is_registered(), 'fzf-lua is the vim.ui.select UI')
+  else
+    eq(false, qo.has_fzf())
+    eq('v:lua.AaronFind', vim.o.findfunc)
+  end
+  -- The fallback finder works either way; cwd is this repository.
+  local matches = qo.find('palua')
+  eq('lua/aaron/palette.lua', matches[1])
+  ok(vim.tbl_contains(qo.find(''), 'init.lua'), 'empty query lists files')
+end)
+
 test('palette: formats rows as title + key', function()
   local palette = require('aaron.palette')
   eq('Abc         ,c', palette.format({ title = 'Abc', key = ',c' }, 10))
