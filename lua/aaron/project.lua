@@ -147,7 +147,8 @@ end
 function M.lsp_cmd(executable, args)
   return function(dispatchers, config)
     local env = assert(M.env_at(config.root_dir), 'no project environment at ' .. config.root_dir)
-    local cmd = { assert(M.exe(env, executable), executable .. ' is not installed in ' .. env.venv) }
+    local exe = assert(M.exe(env, executable), executable .. ' is not installed in ' .. env.venv)
+    local cmd = { exe }
     vim.list_extend(cmd, args or {})
     return vim.lsp.rpc.start(cmd, dispatchers, {
       cwd = config.cmd_cwd or config.root_dir,
