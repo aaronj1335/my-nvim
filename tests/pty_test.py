@@ -56,17 +56,36 @@ def fires(sequence, module, marker):
             drain(fd, 0.1)
         return os.path.exists(marker)
     finally:
-        try:
-            os.write(fd, b"\x1b\x1b:qa!\r")
-            drain(fd, 1.0)
-        except OSError:
-            pass
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        os.waitpid(pid, 0)
-        os.close(fd)
+        stop(pid, fd)
+
+
+def stop(pid, fd):
+    """Quit Neovim, escalating to SIGTERM and SIGKILL.
+
+    Keep reading the terminal while waiting: macOS pty buffers are small, and a
+    Neovim blocked writing its screen can't act on :qa! or a signal.
+    """
+    try:
+        os.write(fd, b"\x1b\x1b:qa!\r")
+    except OSError:
+        pass
+    for sig in (None, signal.SIGTERM, signal.SIGKILL):
+        if sig is not None:
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            if os.waitpid(pid, os.WNOHANG)[0] == pid:
+                os.close(fd)
+                return
+            drain(fd, 0.05)
+            time.sleep(0.01)
+        if sig is not None:
+            print(f"      (nvim did not exit; sent {signal.Signals(sig).name})", flush=True)
+    os.waitpid(pid, 0)
+    os.close(fd)
 
 
 def main():
@@ -75,10 +94,10 @@ def main():
         for name, sequence, module in CASES:
             marker = os.path.join(tmp, module)
             if fires(sequence, module, marker):
-                print(f"ok    {name}: {sequence!r} reached the mapping")
+                print(f"ok    {name}: {sequence!r} reached the mapping", flush=True)
             else:
                 failures += 1
-                print(f"FAIL  {name}: {sequence!r} did not reach the mapping")
+                print(f"FAIL  {name}: {sequence!r} did not reach the mapping", flush=True)
     return 1 if failures else 0
 
 

@@ -56,4 +56,5 @@ jobs:
           fzf --version
 
       - name: Tests
+        timeout-minutes: 10
         run: tests/run.sh --with-tools
