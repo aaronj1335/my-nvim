@@ -18,7 +18,6 @@ tools=(
   "NVIM_VERSION neovim"
   "FZF_VERSION fzf"
   "PANDOC_VERSION pandoc"
-  "BEANCOUNT_LANGUAGE_SERVER_VERSION beancount-language-server"
 )
 
 installed() {
@@ -26,8 +25,6 @@ installed() {
     NVIM_VERSION) command -v nvim >/dev/null && nvim --version | sed -n '1s/^NVIM v\([0-9][0-9.]*\).*/\1/p' ;;
     FZF_VERSION) command -v fzf >/dev/null && fzf --version | awk '{print $1}' ;;
     PANDOC_VERSION) command -v pandoc >/dev/null && pandoc --version | sed -n '1s/^pandoc \([0-9][0-9.]*\).*/\1/p' ;;
-    BEANCOUNT_LANGUAGE_SERVER_VERSION)
-      command -v beancount-language-server >/dev/null && beancount-language-server --version | awk '{print $NF}' ;;
   esac
 }
 

@@ -287,12 +287,39 @@ test('beancount: commands appear when the project venv has beancount', function(
   local t = titles(buf)
   eq(',c', t['Beancount: calculate line, copy result'])
   eq(',d', t['Beancount: bean-doctor context'])
-  -- No real server is installed here, so none starts (and none from PATH
-  -- unless beancount-language-server happens to be installed).
-  if vim.fn.executable('beancount-language-server') == 0 then
-    vim.wait(200)
-    eq(0, #vim.lsp.get_clients({ bufnr = buf, name = 'beancount' }))
+  -- The venv has beancount but not beancount-lsp, so no server starts.
+  vim.wait(200)
+  eq(0, #vim.lsp.get_clients({ bufnr = buf, name = 'beancount' }))
+end)
+
+test('beancount: the server comes only from the project venv, never PATH', function()
+  local dir = project('lsp-path')
+  local env = venv(dir)
+  vim.cmd.edit(dir .. '/main.beancount')
+  local buf = vim.api.nvim_get_current_buf()
+  local function root()
+    local got
+    vim.lsp.config.beancount.root_dir(buf, function(r)
+      got = r
+    end)
+    return got
   end
+  -- A beancount-lsp on PATH (here: a stub dir prepended to $PATH) is ignored.
+  local bin = vim.fs.joinpath(tmp, 'global-bin')
+  vim.fn.mkdir(bin, 'p')
+  vim.fn.writefile({ '#!/bin/sh' }, bin .. '/beancount-lsp')
+  vim.uv.fs_chmod(bin .. '/beancount-lsp', tonumber('755', 8))
+  local saved = vim.env.PATH
+  vim.env.PATH = bin .. ':' .. saved
+  local okay, err = pcall(function()
+    eq(nil, root(), 'beancount-lsp on PATH must not activate the server')
+    -- Stub only; checked through root_dir, never started.
+    vim.fn.writefile({ '#!/bin/sh' }, env .. '/bin/beancount-lsp')
+    vim.uv.fs_chmod(env .. '/bin/beancount-lsp', tonumber('755', 8))
+    eq(dir, root())
+  end)
+  vim.env.PATH = saved
+  assert(okay, err)
 end)
 
 test('beancount: :BeanCalc rewrites the line and copies the result', function()

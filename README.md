@@ -10,7 +10,8 @@ registered when the tool is there:
 
 | Feature | Needs | Where it has to be |
 |---|---|---|
-| Beancount language server, `:BeanCalc`, `:BeanDoctor` | `beancount` (and `beancount-lsp`) | the ledger project's virtualenv |
+| `:BeanCalc`, `:BeanDoctor` | `beancount` | the ledger project's virtualenv |
+| Beancount language server (errors, completion, highlighting) | `beancount-lsp` | the ledger project's virtualenv (dev dependency) |
 | Python debugging (`:Debug`, F5/F9/F10/F11) | `debugpy` | the Python project's virtualenv (dev dependency) |
 | Python language servers | `basedpyright`, `pyright`, `ty` and/or `ruff` | the Python project's virtualenv (dev dependency) |
 | Quick Open with prefixes, fuzzy pickers | `fzf` | PATH (without it, Quick Open falls back to a built-in fuzzy `:find`) |
@@ -54,10 +55,11 @@ uv add --dev beancount-lsp
 toolchain lives in the ledger's own virtualenv. It provides diagnostics (the
 beancount loader, like bean-check), account completion, hover, go to
 definition, and semantic-token highlighting, which is the only beancount
-highlighting this config has. If a ledger has beancount but not
-`beancount-lsp`, a `beancount-language-server` on PATH (`brew install
-beancount-language-server`) is used instead. It runs bean-check with the
-ledger's Python.
+highlighting this config has. It's a compiled Rust module that runs inside the
+venv's Python and calls the venv's beancount for its checks. Neovim runs
+`<project>/.venv/bin/beancount-lsp` and nothing else: if the project doesn't
+have it, there's no server (and no colors), even if one is installed
+elsewhere.
 
 For multi-file ledgers, put the main file in a `.nvim.lua` at the ledger root
 (a relative path is resolved against the project root):
@@ -77,8 +79,12 @@ uv add --dev debugpy              # debugging
 uv add --dev basedpyright ruff    # type checking/navigation + lint/format
 ```
 
-Only one type checker runs per project: basedpyright, else pyright, else ty.
-ruff runs alongside it. Type checking uses the `standard` mode (VS Code's
+These work like `beancount-lsp`: `lsp/basedpyright.lua`, `lsp/pyright.lua`,
+`lsp/ty.lua` and `lsp/ruff.lua` are recipes for running
+`<project>/.venv/bin/<server>`, and each one starts only if that file exists.
+Install whichever you want in the project; the rest do nothing. If the project
+has more than one type checker, only one runs: basedpyright, else pyright,
+else ty. ruff runs alongside it. Type checking uses the `standard` mode (VS Code's
 `python.analysis.typeCheckingMode`), and debugging steps into library code
 (`justMyCode = false`, like your VS Code setting).
 
@@ -163,7 +169,7 @@ doesn't need.
 ```
 init.lua                         options, keymaps, plugins (vim.pack), LSP, autocommands
 nvim-pack-lock.json              plugin revisions, written by vim.pack (commit it)
-lsp/beancount.lua                beancount server (project-local beancount-lsp, or beancount-language-server)
+lsp/beancount.lua                beancount server (the project's beancount-lsp only)
 lsp/beancount_outline.lua        in-process server: ledger headers as document symbols
 lsp/{basedpyright,pyright,ty,ruff}.lua   Python servers, project-local only
 lua/aaron/project.lua            finds the project virtualenv and its tools
@@ -205,8 +211,7 @@ beancount-lsp and debugpy (needs `uv`). Neither installs anything globally.
 - **Plugins:** `:lua vim.pack.update()` (or "Update plugins" in the palette)
   shows incoming changes. `:write` applies them, `:quit` discards them.
   Commit the updated `nvim-pack-lock.json`.
-- **Global tools:** `editor-versions.env` pins Neovim, fzf, pandoc and
-  beancount-language-server. The [Renovate](https://github.com/apps/renovate)
+- **Global tools:** `editor-versions.env` pins Neovim, fzf and pandoc. The [Renovate](https://github.com/apps/renovate)
   app reads it through `renovate.json` (weekly PRs, plus a dependency
   dashboard issue). It needs installing on this repository once.
   `bin/editor-update` upgrades whichever of them Homebrew has installed, opens
@@ -230,8 +235,8 @@ beancount-lsp and debugpy (needs `uv`). Neither installs anything globally.
   `dotfiles/home_files/nvim`. The bootstrap symlink, zsh, git and iTerm2
   changes and the removal of the old vimrc belong in dotfiles (see above).
 - Language tools are project-local, and features that need a missing tool are
-  not registered. The beancount server is preferably `beancount-lsp` from the
-  ledger's virtualenv, with Homebrew's `beancount-language-server` as the
+  not registered. The beancount server is `beancount-lsp` from the ledger's
+  virtualenv instead of Homebrew's `beancount-language-server`, with no
   fallback. `:BeanCalc` runs with the project's Python.
 - Added Python support: nvim-dap with the project's debugpy, and project-local
   language servers. The doc had listed these as "add later".
@@ -240,5 +245,5 @@ beancount-lsp and debugpy (needs `uv`). Neither installs anything globally.
   instead of writing them into the ledger. Otherwise it matches the extension.
   It was checked against the original jison parser and decimal.js on about
   3,500 expressions.
-- Neither beancount server colors account names: only dates, numbers,
+- `beancount-lsp` doesn't color account names: only dates, numbers,
   currencies, keywords, strings and comments get colors.
