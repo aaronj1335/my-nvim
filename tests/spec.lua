@@ -14,6 +14,9 @@ local repo = vim.fs.dirname(vim.fs.dirname(script))
 local fixtures = vim.fs.joinpath(repo, 'tests', 'fixtures')
 local tmp = vim.fn.tempname()
 vim.fn.mkdir(tmp, 'p')
+-- tests/run.sh keeps its config directory between runs.
+local allowlist = require('aaron.trust').allowlist_file()
+vim.fn.delete(allowlist)
 
 local passed, failed, skipped = 0, 0, 0
 
@@ -72,11 +75,24 @@ local function project(name)
   return dir
 end
 
+--- Add `dir` to trusted_directories.txt.
+local function trust(dir)
+  vim.fn.writefile({ dir }, allowlist, 'a')
+end
+
 --- An empty virtualenv in `dir/.venv` plus stub executables in its bin/.
-local function venv(dir, stubs)
+--- `dir` is trusted unless `opts.untrusted`.
+local function venv(dir, stubs, opts)
   local path = dir .. '/.venv'
   local res = vim.system({ 'python3', '-m', 'venv', '--without-pip', path }):wait()
   assert(res.code == 0, res.stderr)
+  -- Don't depend on the runner's umask: group/world-writable venvs are refused.
+  assert(vim.uv.fs_chmod(path, tonumber('755', 8)))
+  assert(vim.uv.fs_chmod(path .. '/bin', tonumber('755', 8)))
+  assert(vim.uv.fs_chmod(path .. '/pyvenv.cfg', tonumber('644', 8)))
+  if not (opts and opts.untrusted) then
+    trust(dir)
+  end
   for exe, body in pairs(stubs or {}) do
     local file = path .. '/bin/' .. exe
     vim.fn.writefile({ '#!/bin/sh', body }, file)
@@ -95,6 +111,18 @@ local function titles(buf)
     out[item.title] = item.key
   end
   return out
+end
+
+--- Run fn with vim.notify captured; returns the notices.
+local function capture_notices(fn)
+  local notices, orig = {}, vim.notify
+  vim.notify = function(msg, level)
+    notices[#notices + 1] = { msg = msg, level = level }
+  end
+  local okay, err = pcall(fn, notices)
+  vim.notify = orig
+  assert(okay, err)
+  return notices
 end
 
 local K = vim.lsp.protocol.SymbolKind
@@ -279,6 +307,51 @@ test('project env: nearest .venv, stops at .git and never uses ~/.venv', functio
   assert(okay, err)
 end)
 
+test('project env: tools of an unlisted project never run, with one notice', function()
+  local project_env = require('aaron.project')
+  local dir = project('py-untrusted')
+  vim.fn.writefile({ 'print(1)' }, dir .. '/app.py')
+  local env = venv(dir, { ruff = 'exit 0' }, { untrusted = true })
+  vim.fn.mkdir(site_packages(env) .. '/debugpy', 'p')
+  local notices = capture_notices(function()
+    vim.cmd.edit(dir .. '/app.py')
+    eq(nil, project_env.env(0))
+    local root
+    vim.lsp.config.ruff.root_dir(0, function(r)
+      root = r
+    end)
+    eq(nil, root, 'ruff must not start')
+    eq(0, vim.fn.exists(':Debug'), 'no :Debug')
+    local okay, err = pcall(project_env.lsp_cmd('ruff'), {}, { root_dir = vim.uv.fs_realpath(dir) })
+    ok(not okay and tostring(err):find('not listed', 1, true), 'lsp_cmd refuses: ' .. tostring(err))
+  end)
+  eq(1, #notices, vim.inspect(notices))
+  ok(notices[1].msg:find('trusted_directories.txt', 1, true), notices[1].msg)
+
+  trust(vim.uv.fs_realpath(dir))
+  eq(vim.uv.fs_realpath(dir), project_env.env(0).root, 'usable once listed')
+end)
+
+test('project env: a venv others can write to is refused', function()
+  local project_env = require('aaron.project')
+  local dir = project('py-writable')
+  vim.fn.writefile({ 'print(1)' }, dir .. '/app.py')
+  local env = venv(dir)
+  vim.cmd.edit(dir .. '/app.py')
+  ok(project_env.env(0), 'usable as created')
+  for _, case in ipairs({ { env .. '/bin', '777', '755' }, { env .. '/pyvenv.cfg', '666', '644' }, { env, '775', '755' } }) do
+    local path, bad, good = unpack(case)
+    assert(vim.uv.fs_chmod(path, tonumber(bad, 8)))
+    local notices = capture_notices(function()
+      eq(nil, project_env.env(0), path .. ' mode ' .. bad)
+    end)
+    assert(vim.uv.fs_chmod(path, tonumber(good, 8)))
+    eq(1, #notices, vim.inspect(notices))
+    ok(notices[1].msg:find('writable by group or others', 1, true), notices[1].msg)
+    ok(project_env.env(0), 'usable again after chmod ' .. good)
+  end
+end)
+
 test('beancount: no commands and no server without beancount in the project', function()
   local dir = project('no-venv')
   vim.cmd.edit(dir .. '/main.beancount')
@@ -449,6 +522,15 @@ test('python: :Debug and F-keys only with debugpy in the project', function()
   eq(0, vim.fn.exists(':DapContinue'), 'nvim-dap still not loaded')
 end)
 
+test('python: the debug adapter runs isolated (-I) from the project Python', function()
+  local adapter
+  require('aaron.dap').adapter(function(a)
+    adapter = a
+  end, { request = 'launch', python = '/project/.venv/bin/python' })
+  eq('/project/.venv/bin/python', adapter.command)
+  eq({ '-I', '-m', 'debugpy.adapter' }, adapter.args)
+end)
+
 -- Trusted directories ----------------------------------------------------------
 
 --- A directory whose .nvim/ scripts append their name to vim.g.trust_log.
@@ -465,15 +547,14 @@ end
 
 --- Run fn with the allowlist set to `lines` and vim.notify captured.
 local function with_allowlist(lines, fn)
-  local file = require('aaron.trust').allowlist_file()
-  local notices, orig = {}, vim.notify
-  vim.notify = function(msg, level)
-    notices[#notices + 1] = { msg = msg, level = level }
+  local saved = vim.uv.fs_stat(allowlist) and vim.fn.readfile(allowlist)
+  vim.fn.writefile(lines, allowlist)
+  local okay, err = pcall(capture_notices, fn)
+  if saved then
+    vim.fn.writefile(saved, allowlist)
+  else
+    vim.fn.delete(allowlist)
   end
-  vim.fn.writefile(lines, file)
-  local okay, err = pcall(fn, notices)
-  vim.notify = orig
-  vim.fn.delete(file)
   vim.g.trust_log = nil
   assert(okay, err)
 end
@@ -639,6 +720,7 @@ if not tools or tools == '' then
 else
   local real_dir = project('real-tools')
   assert(vim.uv.fs_symlink(tools, real_dir .. '/.venv'))
+  trust(real_dir)
 
   test('beancount LSP: diagnostics for a broken ledger', function()
     vim.cmd.edit(real_dir .. '/broken.beancount')
@@ -700,6 +782,7 @@ end
 
 print(('\n%d passed, %d failed, %d skipped'):format(passed, failed, skipped))
 vim.fn.delete(tmp, 'rf')
+vim.fn.delete(allowlist)
 if failed > 0 then
   error(('%d check(s) failed'):format(failed), 0)
 end
