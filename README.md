@@ -61,44 +61,44 @@ venv's Python and calls the venv's beancount for its checks. Neovim runs
 have it, there's no server (and no colors), even if one is installed
 elsewhere.
 
-For multi-file ledgers, name the main file in the ledger repository's
-`.nvim/init.lua` (a relative path is resolved against the project root), and
-trust the repository (see below):
+For multi-file ledgers, name the main file in the ledger directory's
+`.nvim/init.lua` (a relative path is resolved against the project root), list
+that directory as trusted (see below), and start `nvim` from it:
 
 ```lua
 vim.g.beancount_main = 'main.beancount'
 ```
 
-## Repository config (`.nvim/`) and trusted repositories
+## Directory config (`.nvim/`) and trusted directories
 
-A repository can carry its own Neovim settings in `.nvim/*.lua` at its root.
-They run, in name order, only if the repository's absolute path is in your
-list of trusted repositories, like VS Code's trusted folders:
+A directory can carry its own Neovim settings in `.nvim/*.lua`. When you start
+`nvim`, the scripts in the starting directory's `.nvim/` run, in name order,
+but only if that directory is listed in `~/.config/trusted_directories.txt`
+(`$XDG_CONFIG_HOME/trusted_directories.txt` if you set that). This works like
+VS Code's trusted folders. The file is yours to edit; nothing writes it:
 
-- `:TrustRepo [dir]` adds the repository containing `dir` (default: the
-  current directory) and runs its `.nvim/` right away.
-- `:UntrustRepo [dir]` removes it. Code it already ran stays in effect until
-  you restart.
-- `:TrustedRepos` opens the list to edit: one absolute path per line, `#`
-  comments. It's at `~/.local/state/nvim/trusted-repos`, outside every
-  repository (set `vim.g.trusted_repos_file` to move it).
+```
+# one absolute path per line
+/Users/aaronstacy/finances
+/Users/aaronstacy/code/some-project
+```
 
 How it decides:
 
-- **Which repository:** the git repository (found by its `.git`) that
-  contains the current directory, at startup and whenever the current
-  directory changes. Each runs at most once per session.
+- **Which directory:** only the one `nvim` was started in (`$PWD`). Its
+  subdirectories and parents don't count, and a later `:cd` doesn't load
+  anything.
 - **Matching:** paths are compared after resolving symlinks and must match
-  exactly, so trusting `~/code` doesn't trust `~/code/foo`.
-- **Not trusted:** a repository with a `.nvim/` gets a one-time notice
-  instead.
-- **Trust is by path, not content:** whatever a trusted repository's `.nvim/`
+  exactly, so listing `~/code` doesn't trust `~/code/foo`.
+- **Not trusted:** a starting directory with a `.nvim/` that isn't listed gets
+  a notice instead.
+- **Trust is by path, not content:** whatever a trusted directory's `.nvim/`
   contains runs, including after a `git pull`.
 
 It runs at the end of `init.lua`, before files named on the command line are
 opened, so settings like `vim.g.beancount_main` take effect for them. Neovim's
 own `exrc` (`.nvim.lua`, `.exrc`) is turned off, so this is the only way a
-repository's code runs.
+directory's code runs.
 
 ### A Python project
 
@@ -201,7 +201,7 @@ lsp/beancount.lua                beancount server (the project's beancount-lsp o
 lsp/beancount_outline.lua        in-process server: ledger headers as document symbols
 lsp/{basedpyright,pyright,ty,ruff}.lua   Python servers, project-local only
 lua/aaron/project.lua            finds the project virtualenv and its tools
-lua/aaron/trust.lua              trusted repositories: runs <repo>/.nvim/*.lua
+lua/aaron/trust.lua              trusted directories: runs $PWD/.nvim/*.lua
 lua/aaron/quickopen.lua          ⌘P (fzf-lua global picker, or built-in :find fallback)
 lua/aaron/palette.lua            ⌘⇧P command palette
 lua/aaron/beancount/outline.lua  header parser, documentSymbol server, foldexpr, gO sidebar
@@ -250,8 +250,8 @@ beancount-lsp and debugpy (needs `uv`). Neither installs anything globally.
 
 ## Security
 
-- Modelines and `exrc` are off. A repository's `.nvim/` runs only if you've
-  trusted that exact path with `:TrustRepo`.
+- Modelines and `exrc` are off. A directory's `.nvim/` runs only if you
+  start `nvim` there and that exact path is in `~/.config/trusted_directories.txt`.
 - The plugin list is short and pinned by the lockfile, and updates are
   reviewed before they apply. fzf-lua builds `rg`/`fd`/`git` command lines from
   your queries.
@@ -267,8 +267,8 @@ beancount-lsp and debugpy (needs `uv`). Neither installs anything globally.
   not registered. The beancount server is `beancount-lsp` from the ledger's
   virtualenv instead of Homebrew's `beancount-language-server`, with no
   fallback. `:BeanCalc` runs with the project's Python.
-- Repository config comes from `.nvim/*.lua` in trusted repositories (a
-  global allowlist of paths) instead of `exrc`'s `.nvim.lua`.
+- Directory config comes from `$PWD/.nvim/*.lua` when `$PWD` is listed in
+  `~/.config/trusted_directories.txt`, instead of `exrc`'s `.nvim.lua`.
 - Added Python support: nvim-dap with the project's debugpy, and project-local
   language servers. The doc had listed these as "add later".
 - Without `fzf`, Quick Open falls back to Neovim's built-in fuzzy `:find`.

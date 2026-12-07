@@ -37,8 +37,8 @@ o.listchars = 'tab:▸ ,trail:·'
 o.mousescroll = 'ver:1,hor:2'
 o.smoothscroll = true
 
--- Security: no modelines. Repository config runs from `.nvim/` only for
--- repositories in the trusted list (lua/aaron/trust.lua), not via 'exrc'.
+-- Security: no modelines. Directory config runs from `.nvim/` only for
+-- directories in trusted_directories.txt (lua/aaron/trust.lua), not via 'exrc'.
 o.modeline = false
 o.exrc = false
 
@@ -256,6 +256,6 @@ autocmd({ 'InsertLeave', 'TextChanged' }, {
 
 autocmd('FocusLost', { desc = 'Autosave', callback = autosave_all })
 
--- Last, so a trusted repository's `.nvim/` can override any of the above
+-- Last, so a trusted directory's `.nvim/` can override any of the above
 -- before files from the command line are opened.
 require('aaron.trust').setup()
