@@ -3,23 +3,16 @@
 -- pandoc is installed, :MarkdownPreview on <leader>m.
 
 local buf = vim.api.nvim_get_current_buf()
+local ft = require('aaron.ftplugin')
 
 vim.opt_local.spell = true
 -- Prose: no completion popup while typing (it still works with <C-n>/<C-x>).
 vim.opt_local.autocomplete = false
-
-local undo = { 'setlocal spell< autocomplete<' }
+ft.undo(buf, 'setlocal spell< autocomplete<')
 
 if require('aaron.markdown').pandoc() then
-  vim.api.nvim_buf_create_user_command(buf, 'MarkdownPreview', function()
+  ft.command(buf, 'MarkdownPreview', function()
     require('aaron.markdown').preview(buf)
   end, { desc = 'Markdown: preview in browser (pandoc)' })
-  vim.keymap.set('n', '<leader>m', '<Cmd>MarkdownPreview<CR>', {
-    buffer = buf,
-    desc = 'Markdown: preview in browser (pandoc)',
-  })
-  vim.list_extend(undo, { 'silent! delcommand -buffer MarkdownPreview', 'silent! nunmap <buffer> <leader>m' })
+  ft.map(buf, 'n', '<leader>m', '<Cmd>MarkdownPreview<CR>', 'Markdown: preview in browser (pandoc)')
 end
-
-vim.b.undo_ftplugin = (vim.b.undo_ftplugin and (vim.b.undo_ftplugin .. ' | ') or '')
-  .. table.concat(undo, ' | ')
