@@ -20,8 +20,10 @@ jobs:
         include:
           - os: ubuntu-latest
             nvim: nvim-linux-x86_64
+            fzf: linux_amd64
           - os: macos-latest
             nvim: nvim-macos-arm64
+            fzf: darwin_arm64
     steps:
       - uses: actions/checkout@v4
 
@@ -31,7 +33,8 @@ jobs:
 
       - uses: astral-sh/setup-uv@v6
 
-      # The version comes from the same pin file Renovate updates.
+      # Versions come from the same pin file Renovate updates, so the tests
+      # pass with exactly the pinned tools.
       - name: Install Neovim
         run: |
           version="$(sed -n 's/^NVIM_VERSION=//p' editor-versions.env)"
@@ -39,21 +42,30 @@ jobs:
             | tar -xz -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/${{ matrix.nvim }}/bin" >> "$GITHUB_PATH"
 
-      - name: Install pandoc and fzf
+      - name: Install fzf and pandoc
         run: |
+          fzf="$(sed -n 's/^FZF_VERSION=//p' editor-versions.env)"
+          pandoc="$(sed -n 's/^PANDOC_VERSION=//p' editor-versions.env)"
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL "https://github.com/junegunn/fzf/releases/download/v${fzf}/fzf-${fzf}-${{ matrix.fzf }}.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP/bin"
+          base="https://github.com/jgm/pandoc/releases/download/${pandoc}"
           if [ "$RUNNER_OS" = Linux ]; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq pandoc fzf
+            curl -fsSL "$base/pandoc-${pandoc}-linux-amd64.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+            dir="pandoc-${pandoc}"
           else
-            brew install pandoc fzf
+            curl -fsSL -o "$RUNNER_TEMP/pandoc.zip" "$base/pandoc-${pandoc}-arm64-macOS.zip"
+            unzip -q "$RUNNER_TEMP/pandoc.zip" -d "$RUNNER_TEMP"
+            dir="pandoc-${pandoc}-arm64"
           fi
+          ln -s "$RUNNER_TEMP/$dir/bin/pandoc" "$RUNNER_TEMP/bin/pandoc"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Versions
         run: |
-          nvim --version | head -1
           python3 --version
-          pandoc --version | head -1
-          fzf --version
+          bin/editor-update --dry-run
+          ! bin/editor-update --dry-run | tail -n +2 | grep -v ' ok$'
 
       - name: Tests
         timeout-minutes: 10

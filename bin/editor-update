@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Upgrade the editor's global tools, review plugin updates, and record the
-# installed versions in editor-versions.env.
+# Upgrade the editor's global tools, review plugin updates, and keep
+# editor-versions.env in step: the pins are the versions CI tests, so an
+# installed tool should be at least its pin.
 #
 #   bin/editor-update            brew upgrade what's installed, open
 #                                vim.pack.update() (:write applies, :quit
-#                                cancels), rewrite the pins, show the diff
-#   bin/editor-update --dry-run  just print installed vs. pinned versions
+#                                cancels), raise pins that are behind what's
+#                                installed, show the diff
+#   bin/editor-update --dry-run  just compare installed and pinned versions
 #
 # Only upgrades tools that are already installed; never installs anything.
+# Never lowers a pin: a tool older than its pin gets a warning instead.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -32,11 +35,32 @@ pinned() {
   sed -n "s/^$1=//p" "$pins"
 }
 
+# Whether version $1 is older than $2.
+older() {
+  [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]
+}
+
+status() {
+  local have="$1" pin="$2"
+  if [ -z "$have" ]; then
+    echo 'not installed'
+  elif [ "$have" = "$pin" ]; then
+    echo ok
+  elif older "$have" "$pin"; then
+    echo 'OLDER than the pin (untested)'
+  else
+    echo 'newer than the pin'
+  fi
+}
+
 report() {
-  printf '%-36s %-12s %s\n' PIN PINNED INSTALLED
+  printf '%-16s %-10s %-10s %s\n' PIN PINNED INSTALLED STATUS
   for entry in "${tools[@]}"; do
     read -r var _ <<<"$entry"
-    printf '%-36s %-12s %s\n' "$var" "$(pinned "$var")" "$(installed "$var" || true)"
+    local pin have
+    pin="$(pinned "$var")"
+    have="$(installed "$var" || true)"
+    printf '%-16s %-10s %-10s %s\n' "$var" "$pin" "${have:--}" "$(status "$have" "$pin")"
   done
 }
 
@@ -59,7 +83,7 @@ nvim +'lua vim.pack.update()'
 for entry in "${tools[@]}"; do
   read -r var _ <<<"$entry"
   version="$(installed "$var" || true)"
-  if [ -n "$version" ]; then
+  if [ -n "$version" ] && older "$(pinned "$var")" "$version"; then
     tmp="$(mktemp)"
     sed "s/^$var=.*/$var=$version/" "$pins" >"$tmp" && mv "$tmp" "$pins"
   fi
