@@ -241,12 +241,15 @@ beancount-lsp and debugpy at the versions locked in `tests/tools/uv.lock`
 - **Plugins:** `:lua vim.pack.update()` (or "Update plugins" in the palette)
   shows incoming changes. `:write` applies them, `:quit` discards them.
   Commit the updated `nvim-pack-lock.json`.
-- **Global tools:** `editor-versions.env` pins Neovim, fzf and pandoc. The [Renovate](https://github.com/apps/renovate)
-  app reads it through `renovate.json` (weekly PRs, plus a dependency
+- **Global tools:** `editor-versions.env` pins Neovim, fzf and pandoc. CI
+  installs exactly those versions, so a pin is what the tests pass with and
+  the minimum to have installed. The [Renovate](https://github.com/apps/renovate)
+  app raises the pins through `renovate.json` (weekly PRs, plus a dependency
   dashboard issue). It needs installing on this repository once.
   `bin/editor-update` upgrades whichever of them Homebrew has installed, opens
-  the plugin review, rewrites the pins and shows the diff.
-  `bin/editor-update --dry-run` only compares installed and pinned versions.
+  the plugin review, raises any pin that's behind what's installed and shows
+  the diff. It never lowers a pin. `bin/editor-update --dry-run` only compares
+  installed and pinned versions and flags tools older than their pin.
 - **Project tools** are pinned by each project's `uv.lock`.
 - **Test tools:** `tests/tools/uv.lock` pins the beancount-lsp and debugpy
   that `--with-tools` tests. Renovate opens a PR for each new release and
@@ -259,7 +262,8 @@ beancount-lsp and debugpy at the versions locked in `tests/tools/uv.lock`
 - The plugin list is short and pinned by the lockfile, and updates are
   reviewed before they apply. fzf-lua builds `rg`/`fd`/`git` command lines from
   your queries.
-- Keep `fzf` at 0.74.5 or newer.
+- Keep `fzf` at or above its pin (0.74.5 fixed the 2026-10-11 advisories);
+  `bin/editor-update --dry-run` flags an older one.
 - Language tools come from each project's lockfile, not from global installs.
 
 ## Changes from the design doc
