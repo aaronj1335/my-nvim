@@ -12,6 +12,31 @@ local M = {}
 
 local configured = false
 
+--- nvim-dap adapter: `python -m debugpy.adapter` from the debuggee's
+--- environment, or a debugpy server that's already listening (attach).
+--- `-I` keeps the working directory and $PYTHON* variables off the adapter's
+--- import path, so only the venv's own debugpy can run.
+--- @param callback fun(adapter: table)
+--- @param config table
+function M.adapter(callback, config)
+  if config.request == 'attach' then
+    local connect = config.connect or {}
+    callback({
+      type = 'server',
+      host = connect.host or '127.0.0.1',
+      port = assert(tonumber(connect.port), 'attach needs connect.port'),
+      options = { source_filetype = 'python' },
+    })
+    return
+  end
+  callback({
+    type = 'executable',
+    command = assert(config.python, 'no project Python'),
+    args = { '-I', '-m', 'debugpy.adapter' },
+    options = { source_filetype = 'python' },
+  })
+end
+
 --- @return table dap module
 local function load()
   if not package.loaded.dap then
@@ -23,26 +48,7 @@ local function load()
   end
   configured = true
 
-  --- Adapter: `python -m debugpy.adapter` from the debuggee's environment,
-  --- or a debugpy server that's already listening (attach).
-  dap.adapters.python = function(callback, config)
-    if config.request == 'attach' then
-      local connect = config.connect or {}
-      callback({
-        type = 'server',
-        host = connect.host or '127.0.0.1',
-        port = assert(tonumber(connect.port), 'attach needs connect.port'),
-        options = { source_filetype = 'python' },
-      })
-      return
-    end
-    callback({
-      type = 'executable',
-      command = assert(config.python, 'no project Python'),
-      args = { '-m', 'debugpy.adapter' },
-      options = { source_filetype = 'python' },
-    })
-  end
+  dap.adapters.python = M.adapter
 
   local function env()
     return project.env(0) or dap.ABORT

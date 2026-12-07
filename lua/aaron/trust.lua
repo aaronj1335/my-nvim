@@ -10,6 +10,8 @@
 --- listing a directory trusts neither its parents nor its subdirectories.
 --- Trust is by path, not content: whatever a trusted directory's `.nvim/`
 --- contains runs.
+---
+--- The same list gates project virtualenv tools (lua/aaron/project.lua).
 
 local M = {}
 

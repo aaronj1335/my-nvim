@@ -10,10 +10,10 @@ registered when the tool is there:
 
 | Feature | Needs | Where it has to be |
 |---|---|---|
-| `:BeanCalc`, `:BeanDoctor` | `beancount` | the ledger project's virtualenv |
-| Beancount language server (errors, completion, highlighting) | `beancount-lsp` | the ledger project's virtualenv (dev dependency) |
-| Python debugging (`:Debug`, F5/F9/F10/F11) | `debugpy` | the Python project's virtualenv (dev dependency) |
-| Python language servers | `basedpyright`, `pyright`, `ty` and/or `ruff` | the Python project's virtualenv (dev dependency) |
+| `:BeanCalc`, `:BeanDoctor` | `beancount` | the ledger project's virtualenv, in a trusted directory |
+| Beancount language server (errors, completion, highlighting) | `beancount-lsp` | the ledger project's virtualenv (dev dependency), in a trusted directory |
+| Python debugging (`:Debug`, F5/F9/F10/F11) | `debugpy` | the Python project's virtualenv (dev dependency), in a trusted directory |
+| Python language servers | `basedpyright`, `pyright`, `ty` and/or `ruff` | the Python project's virtualenv (dev dependency), in a trusted directory |
 | Quick Open with prefixes, fuzzy pickers | `fzf` | PATH (without it, Quick Open falls back to a built-in fuzzy `:find`) |
 | `:MarkdownPreview` | `pandoc` | PATH |
 | Outline, folds, `gO` sidebar for ledgers; everything else | — | — |
@@ -41,6 +41,14 @@ above it with a `.venv/` or `venv/` virtualenv (a relative
 directory containing `.git` and never uses `~/.venv`, so a tool installed
 globally or in your home directory doesn't count. If you install something
 while Neovim is running, reopen the file (`:e`) to pick it up.
+
+The project's tools run only if its directory (the one holding the venv) is
+listed in `~/.config/trusted_directories.txt`, the same list and exact-path
+rule as `.nvim/` (see below). A repository you clone or an archive you unpack
+can ship a `.venv/bin/ruff` of its own, and opening one of its files would
+otherwise run it. The venv, its `bin/` and its `pyvenv.cfg` must also be owned
+by you (or root) and not writable by group or others. A project that fails
+either check gets one notice saying why, and no tools.
 
 ### A beancount ledger
 
@@ -97,8 +105,9 @@ How it decides:
 
 It runs at the end of `init.lua`, before files named on the command line are
 opened, so settings like `vim.g.beancount_main` take effect for them. Neovim's
-own `exrc` (`.nvim.lua`, `.exrc`) is turned off, so this is the only way a
-directory's code runs.
+own `exrc` (`.nvim.lua`, `.exrc`) is turned off. The same list also decides
+whether a project's virtualenv tools run (see above), so a directory's code
+runs only from a listed directory.
 
 ### A Python project
 
@@ -256,7 +265,9 @@ beancount-lsp and debugpy (needs `uv`). Neither installs anything globally.
   reviewed before they apply. fzf-lua builds `rg`/`fd`/`git` command lines from
   your queries.
 - Keep `fzf` at 0.74.5 or newer.
-- Language tools come from each project's lockfile, not from global installs.
+- Language tools come from each project's lockfile, not from global installs,
+  and run only for projects listed in `~/.config/trusted_directories.txt` whose
+  venv nobody else can write to.
 
 ## Changes from the design doc
 

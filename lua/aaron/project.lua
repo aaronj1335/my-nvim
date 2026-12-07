@@ -11,10 +11,18 @@
 --- checked first. The search stops after the first directory that contains
 --- `.git` (the project boundary) and never looks at $HOME or above it, so a
 --- catch-all `~/.venv` doesn't count as "installed in the project".
+---
+--- Running a venv's tools runs whatever the project ships, so an environment
+--- counts only if the project directory is listed in trusted_directories.txt
+--- (lua/aaron/trust.lua, same exact-path rule as `.nvim/`) and the venv, its
+--- `bin/` and its `pyvenv.cfg` are owned by you (or root) and not writable by
+--- group or others. Otherwise `env()` returns nil and says why, once per
+--- project.
 
 local M = {}
 
 local uv = vim.uv
+local bit = require('bit')
 
 --- @class aaron.ProjectEnv
 --- @field root string Project directory (the venv's parent).
@@ -31,6 +39,8 @@ local function venv_names()
   return names
 end
 
+--- The environment at `dir`, without the trust and ownership checks: use
+--- `env()` to decide whether to run anything from it.
 --- @param dir string
 --- @return aaron.ProjectEnv?
 function M.env_at(dir)
@@ -41,6 +51,51 @@ function M.env_at(dir)
       return { root = dir, venv = venv, bin = bin, python = vim.fs.joinpath(bin, 'python') }
     end
   end
+end
+
+local WRITABLE_BY_OTHERS = tonumber('022', 8)
+
+--- Why `env`'s tools must not run, or nil if they may.
+--- @param env aaron.ProjectEnv
+--- @return string?
+function M.refusal(env)
+  local trust = require('aaron.trust')
+  local root = uv.fs_realpath(env.root)
+  if not (root and trust.trusted()[root]) then
+    return ('%s is not listed in %s'):format(env.root, trust.allowlist_file())
+  end
+  local uid = uv.getuid()
+  for _, path in ipairs({ env.venv, env.bin, vim.fs.joinpath(env.venv, 'pyvenv.cfg') }) do
+    local stat = uv.fs_stat(path)
+    if not stat then
+      return path .. ' is missing'
+    end
+    if stat.uid ~= uid and stat.uid ~= 0 then
+      return path .. ' is owned by another user'
+    end
+    if bit.band(stat.mode, WRITABLE_BY_OTHERS) ~= 0 then
+      return path .. ' is writable by group or others'
+    end
+  end
+end
+
+--- Refusals already reported, so each project's notice appears once.
+--- @type table<string, true>
+local reported = {}
+
+--- @param env aaron.ProjectEnv
+--- @return boolean
+local function allowed(env)
+  local why = M.refusal(env)
+  if not why then
+    return true
+  end
+  local msg = ('Not using %s: %s.'):format(env.venv, why)
+  if not reported[msg] then
+    reported[msg] = true
+    vim.notify(msg, vim.log.levels.WARN)
+  end
+  return false
 end
 
 --- Directory a buffer's project search starts from.
@@ -55,7 +110,8 @@ local function start_dir(buf)
   return vim.fs.dirname(vim.fs.normalize(name))
 end
 
---- The project environment for a buffer, or nil if it has none.
+--- The project environment for a buffer, or nil if it has none or it may not
+--- be used (see the module comment).
 --- @param buf? integer Defaults to the current buffer.
 --- @return aaron.ProjectEnv?
 function M.env(buf)
@@ -72,7 +128,7 @@ function M.env(buf)
     end
     local env = M.env_at(dir)
     if env then
-      return env
+      return allowed(env) and env or nil
     end
     if uv.fs_stat(vim.fs.joinpath(dir, '.git')) then
       return nil -- project boundary
@@ -144,13 +200,16 @@ function M.lsp_root(executable)
 end
 
 --- An LSP `cmd` function that runs `executable` (with `args`) from the project
---- environment found at the client's root.
+--- environment found at the client's root. Refuses an environment that `env()`
+--- would refuse, in case the root came from somewhere else.
 --- @param executable string
 --- @param args? string[]
 --- @return fun(dispatchers: vim.lsp.rpc.Dispatchers, config: vim.lsp.ClientConfig): vim.lsp.rpc.PublicClient
 function M.lsp_cmd(executable, args)
   return function(dispatchers, config)
     local env = assert(M.env_at(config.root_dir), 'no project environment at ' .. config.root_dir)
+    local why = M.refusal(env)
+    assert(not why, ('not using %s: %s'):format(env.venv, why))
     local exe = assert(M.exe(env, executable), executable .. ' is not installed in ' .. env.venv)
     local cmd = { exe }
     vim.list_extend(cmd, args or {})
