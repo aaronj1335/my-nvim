@@ -449,86 +449,109 @@ test('python: :Debug and F-keys only with debugpy in the project', function()
   eq(0, vim.fn.exists(':DapContinue'), 'nvim-dap still not loaded')
 end)
 
--- Trusted repositories ---------------------------------------------------------
+-- Trusted directories ----------------------------------------------------------
 
---- A git repository whose .nvim/ scripts append their name to vim.g.trust_log.
-local function trust_repo(name, scripts)
-  local dir = project(name)
+--- A directory whose .nvim/ scripts append their name to vim.g.trust_log.
+local function trust_dir(name, scripts)
+  local dir = vim.fs.joinpath(tmp, name)
   vim.fn.mkdir(dir .. '/.nvim', 'p')
   for _, script in ipairs(scripts or { 'init' }) do
     vim.fn.writefile({
-      ('vim.g.trust_log = (vim.g.trust_log or "") .. "%s:%s "'):format(name, script),
+      ('vim.g.trust_log = (vim.g.trust_log or "") .. "%s:%s "'):format(vim.fs.basename(name), script),
     }, ('%s/.nvim/%s.lua'):format(dir, script))
   end
   return dir
 end
 
---- Run fn with vim.notify captured and the cwd restored afterwards.
-local function with_notices(fn)
-  local notices, cwd, orig = {}, vim.fn.getcwd(), vim.notify
+--- Run fn with the allowlist set to `lines` and vim.notify captured.
+local function with_allowlist(lines, fn)
+  local file = require('aaron.trust').allowlist_file()
+  local notices, orig = {}, vim.notify
   vim.notify = function(msg, level)
     notices[#notices + 1] = { msg = msg, level = level }
   end
+  vim.fn.writefile(lines, file)
   local okay, err = pcall(fn, notices)
   vim.notify = orig
-  vim.cmd.cd(vim.fn.fnameescape(cwd))
+  vim.fn.delete(file)
   vim.g.trust_log = nil
   assert(okay, err)
 end
 
-test('trust: .nvim/ in an untrusted repository does not run', function()
-  local trust = require('aaron.trust')
-  eq(vim.fs.joinpath(vim.fn.stdpath('state'), 'trusted-repos'), trust.allowlist_file())
-  local dir = trust_repo('untrusted')
-  with_notices(function(notices)
-    vim.cmd.cd(dir .. '/.nvim') -- DirChanged loads the repository's config
+test('trust: a hand-edited trusted_directories.txt, no commands', function()
+  eq(
+    vim.fs.joinpath(vim.fs.dirname(vim.fn.stdpath('config')), 'trusted_directories.txt'),
+    require('aaron.trust').allowlist_file()
+  )
+  for _, cmd in ipairs({ ':TrustRepo', ':UntrustRepo', ':TrustedRepos' }) do
+    eq(0, vim.fn.exists(cmd), cmd)
+  end
+end)
+
+test('trust: .nvim/ of an unlisted directory does not run', function()
+  local dir = trust_dir('untrusted')
+  with_allowlist({}, function(notices)
+    eq(false, require('aaron.trust').load(dir))
     eq(nil, vim.g.trust_log)
     eq(1, #notices)
-    ok(notices[1].msg:find(':TrustRepo', 1, true), notices[1].msg)
-    trust.load(dir) -- only one notice per repository per session
-    eq(1, #notices)
+    ok(notices[1].msg:find('trusted_directories.txt', 1, true), notices[1].msg)
   end)
 end)
 
-test('trust: :TrustRepo adds the resolved path and runs .nvim/*.lua in order', function()
-  local trust = require('aaron.trust')
-  local dir = trust_repo('trusted', { 'b', 'a', 'init' })
+test('trust: a listed directory runs .nvim/*.lua in name order', function()
+  local dir = trust_dir('trusted', { 'b', 'a', 'init' })
   vim.fn.writefile({ 'not lua' }, dir .. '/.nvim/notes.txt')
-  with_notices(function(notices)
-    vim.cmd.cd(dir)
-    vim.cmd('TrustRepo')
+  with_allowlist({ '# comment', '', dir }, function(notices)
+    eq(true, require('aaron.trust').load(dir))
     eq('trusted:a trusted:b trusted:init ', vim.g.trust_log)
-    ok(vim.tbl_contains(vim.fn.readfile(trust.allowlist_file()), vim.uv.fs_realpath(dir)), 'listed')
-    eq(1, #notices, 'the untrusted notice from cd, nothing else')
-    vim.g.trust_log = nil
-    trust.load(dir)
-    eq(nil, vim.g.trust_log, 'runs once per session')
+    eq(0, #notices)
   end)
 end)
 
 test('trust: exact paths only, symlinks resolved, errors reported', function()
   local trust = require('aaron.trust')
-  local parent = vim.fs.joinpath(tmp, 'trust-parent')
-  vim.fn.mkdir(parent, 'p')
-  local child = trust_repo('trust-parent/child')
-  local sub = trust_repo('trust-sub')
+  local parent = trust_dir('trust-parent')
+  local child = trust_dir('trust-parent/child')
+  local sub = trust_dir('trust-sub')
   local link = vim.fs.joinpath(tmp, 'trust-link')
   assert(vim.uv.fs_symlink(sub, link))
-  local broken = trust_repo('trust-broken')
+  local broken = trust_dir('trust-broken')
   vim.fn.writefile({ 'error("boom")' }, broken .. '/.nvim/init.lua')
-
-  local file = trust.allowlist_file()
-  vim.fn.writefile({ '# comment', '', parent, link, broken }, file)
-  with_notices(function(notices)
-    eq(false, trust.load(child), 'a trusted parent directory does not trust the repository inside it')
-    eq(true, trust.load(sub .. '/.nvim'), 'listed through a symlink, loaded from a subdirectory')
+  with_allowlist({ parent, link, broken }, function(notices)
+    eq(false, trust.load(child), 'a listed parent does not trust a directory inside it')
+    eq(true, trust.load(sub), 'listed through a symlink')
     eq('trust-sub:init ', vim.g.trust_log)
     eq(true, trust.load(broken))
     ok(notices[#notices].msg:find('boom', 1, true) and notices[#notices].level == vim.log.levels.ERROR)
   end)
+end)
 
-  vim.cmd('UntrustRepo ' .. vim.fn.fnameescape(sub))
-  eq({ '# comment', '', parent, broken }, vim.fn.readfile(file))
+test('trust: only the directory nvim starts in, only at startup', function()
+  local dir = trust_dir('startup')
+  vim.fn.mkdir(dir .. '/sub', 'p')
+  with_allowlist({ dir }, function()
+    local function start_in(cwd)
+      return vim
+        .system({
+          vim.v.progpath,
+          '--headless',
+          '-u',
+          repo .. '/init.lua',
+          '-c',
+          'lua io.stdout:write(tostring(vim.g.trust_log))',
+          '-c',
+          'qa!',
+        }, { cwd = cwd, text = true })
+        :wait(30000).stdout
+    end
+    eq('startup:init ', start_in(dir))
+    eq('nil', start_in(dir .. '/sub'), 'no search upward from a subdirectory')
+
+    local cwd = vim.fn.getcwd()
+    vim.cmd.cd(vim.fn.fnameescape(dir))
+    vim.cmd.cd(vim.fn.fnameescape(cwd))
+    eq(nil, vim.g.trust_log, ':cd into a trusted directory loads nothing')
+  end)
 end)
 
 -- Markdown -------------------------------------------------------------------
