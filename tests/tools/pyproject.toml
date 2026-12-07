@@ -1,0 +1,15 @@
+# The real tools that `tests/run.sh --with-tools` tests against. uv.lock pins
+# them and everything they depend on, so a new upstream release can't change
+# a test run until Renovate's PR for it is merged.
+[project]
+name = "my-nvim-test-tools"
+version = "0"
+requires-python = ">=3.10"
+dependencies = [
+  "beancount==3.2.3",
+  "beancount-lsp==0.0.17",
+  "debugpy==1.8.22",
+]
+
+[tool.uv]
+package = false

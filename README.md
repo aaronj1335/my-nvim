@@ -233,7 +233,8 @@ Both use throwaway XDG directories under `$TMPDIR` (plugins are installed
 there from the lockfile on the first run), so your real setup isn't touched.
 The default run checks the dependency gating with an empty virtualenv and
 stub tools. `--with-tools` makes a temporary virtualenv with beancount,
-beancount-lsp and debugpy (needs `uv`). Neither installs anything globally.
+beancount-lsp and debugpy at the versions locked in `tests/tools/uv.lock`
+(needs `uv`). Neither installs anything globally.
 
 ## Staying up to date
 
@@ -247,6 +248,9 @@ beancount-lsp and debugpy (needs `uv`). Neither installs anything globally.
   the plugin review, rewrites the pins and shows the diff.
   `bin/editor-update --dry-run` only compares installed and pinned versions.
 - **Project tools** are pinned by each project's `uv.lock`.
+- **Test tools:** `tests/tools/uv.lock` pins the beancount-lsp and debugpy
+  that `--with-tools` tests. Renovate opens a PR for each new release and
+  refreshes the rest of the lockfile monthly.
 
 ## Security
 
