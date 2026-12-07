@@ -65,6 +65,21 @@ local function wait_for(cond, ms, what)
   end
 end
 
+--- Buffer-local normal/visual maps and commands, to check b:undo_ftplugin.
+local function buf_local(buf)
+  local out = {}
+  for _, mode in ipairs({ 'n', 'x' }) do
+    for _, m in ipairs(vim.api.nvim_buf_get_keymap(buf, mode)) do
+      out[#out + 1] = mode .. ' ' .. m.lhs
+    end
+  end
+  for name in pairs(vim.api.nvim_buf_get_commands(buf, {})) do
+    out[#out + 1] = ':' .. name
+  end
+  table.sort(out)
+  return out
+end
+
 --- A temporary project with the fixtures and a `.git` (the project boundary).
 local function project(name)
   local dir = vim.fs.joinpath(tmp, name)
@@ -384,6 +399,12 @@ test('beancount: commands appear when the project venv has beancount', function(
   -- The venv has beancount but not beancount-lsp, so no server starts.
   vim.wait(200)
   eq(0, #vim.lsp.get_clients({ bufnr = buf, name = 'beancount' }))
+
+  ok(#buf_local(buf) >= 6, 'gO, ,c, ,d (n and x), :BeanCalc, :BeanDoctor')
+  vim.bo.filetype = 'text'
+  eq({}, buf_local(buf), 'b:undo_ftplugin removes every map and command')
+  eq('0', vim.wo.foldexpr)
+  vim.bo.filetype = 'beancount'
 end)
 
 test('beancount: the server comes only from the project venv, never PATH', function()
@@ -520,6 +541,46 @@ test('python: :Debug and F-keys only with debugpy in the project', function()
   eq('Debug: start/continue', vim.fn.maparg('<F5>', 'n', false, true).desc)
   eq('Debug: toggle breakpoint', vim.fn.maparg('<F9>', 'n', false, true).desc)
   eq(0, vim.fn.exists(':DapContinue'), 'nvim-dap still not loaded')
+
+  local buf = vim.api.nvim_get_current_buf()
+  vim.bo.filetype = 'text'
+  eq({}, buf_local(buf), 'b:undo_ftplugin removes every map and command')
+  vim.bo.filetype = 'python'
+end)
+
+test('python: :Debug subcommands pick their configurations by name', function()
+  local dir = project('py-debug-sub')
+  vim.fn.writefile({ 'print(1)' }, dir .. '/app.py')
+  local env = venv(dir)
+  vim.fn.mkdir(site_packages(env) .. '/debugpy', 'p')
+  vim.fn.writefile({}, site_packages(env) .. '/debugpy/__init__.py')
+  vim.cmd.edit(dir .. '/app.py')
+
+  vim.cmd.packadd('nvim-dap')
+  local dap = require('dap')
+  local orig, ran = dap.run, {}
+  dap.run = function(config)
+    ran[#ran + 1] = config
+  end
+  local okay, err = pcall(function()
+    vim.cmd('Debug')
+    vim.cmd('Debug pytest')
+    vim.cmd('Debug attach')
+    vim.cmd('Debug attach example.test:1234')
+  end)
+  dap.run = orig
+  assert(okay, err)
+  eq({
+    'Python: current file',
+    'Python: pytest current file',
+    'Python: attach to debugpy on localhost:5678',
+    'Python: attach to debugpy on example.test:1234',
+  }, vim.tbl_map(function(c)
+    return c.name
+  end, ran))
+  eq('pytest', ran[2].module)
+  eq({ host = 'example.test', port = 1234 }, ran[4].connect)
+  eq(3, #dap.configurations.python)
 end)
 
 test('python: the debug adapter runs isolated (-I) from the project Python', function()

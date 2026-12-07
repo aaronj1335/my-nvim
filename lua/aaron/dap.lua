@@ -6,11 +6,17 @@
 --- other buffers get nothing. nvim-dap itself is installed by vim.pack but only
 --- loaded the first time you start debugging.
 
+local ft = require('aaron.ftplugin')
 local project = require('aaron.project')
 
 local M = {}
 
-local configured = false
+--- `:Debug` subcommands, in the order nvim-dap lists their configurations.
+local subcommands = { 'file', 'pytest', 'attach' }
+
+--- Debug configurations by subcommand, set when nvim-dap is first loaded.
+--- @type table<string, table>?
+local configs
 
 --- nvim-dap adapter: `python -m debugpy.adapter` from the debuggee's
 --- environment, or a debugpy server that's already listening (attach).
@@ -43,10 +49,9 @@ local function load()
     vim.cmd.packadd('nvim-dap')
   end
   local dap = require('dap')
-  if configured then
+  if configs then
     return dap
   end
-  configured = true
 
   dap.adapters.python = M.adapter
 
@@ -63,8 +68,8 @@ local function load()
   end
 
   -- `justMyCode = false` mirrors "debugpy.debugJustMyCode": false in VS Code.
-  dap.configurations.python = {
-    {
+  configs = {
+    file = {
       type = 'python',
       request = 'launch',
       name = 'Python: current file',
@@ -74,7 +79,7 @@ local function load()
       console = 'integratedTerminal',
       justMyCode = false,
     },
-    {
+    pytest = {
       type = 'python',
       request = 'launch',
       name = 'Python: pytest current file',
@@ -85,7 +90,7 @@ local function load()
       console = 'integratedTerminal',
       justMyCode = false,
     },
-    {
+    attach = {
       type = 'python',
       request = 'attach',
       name = 'Python: attach to debugpy on localhost:5678',
@@ -93,6 +98,9 @@ local function load()
       justMyCode = false,
     },
   }
+  dap.configurations.python = vim.tbl_map(function(sub)
+    return configs[sub]
+  end, subcommands)
   return dap
 end
 
@@ -121,9 +129,9 @@ function M.setup_buffer(buf)
   end
 
   local function map(lhs, fn, desc)
-    vim.keymap.set('n', lhs, function()
+    ft.map(buf, 'n', lhs, function()
       with_dap(fn)
-    end, { buffer = buf, desc = desc })
+    end, desc)
   end
 
   -- VS Code's debug keys.
@@ -138,16 +146,15 @@ function M.setup_buffer(buf)
   end, 'Debug: conditional breakpoint')
   map('<leader>R', function(dap) dap.repl.toggle() end, 'Debug: toggle REPL')
 
-  local subcommands = { 'file', 'pytest', 'attach' }
-  vim.api.nvim_buf_create_user_command(buf, 'Debug', function(opts)
-    local which = ({ file = 1, pytest = 2, attach = 3 })[opts.fargs[1] or 'file']
-    if not which then
+  ft.command(buf, 'Debug', function(opts)
+    local sub = opts.fargs[1] or 'file'
+    if not vim.tbl_contains(subcommands, sub) then
       vim.notify('Debug: expected one of ' .. table.concat(subcommands, ', '), vim.log.levels.ERROR)
       return
     end
     with_dap(function(dap)
-      local config = vim.deepcopy(dap.configurations.python[which])
-      if which == 3 and opts.fargs[2] then
+      local config = vim.deepcopy(configs[sub])
+      if sub == 'attach' and opts.fargs[2] then
         local host, port = opts.fargs[2]:match('^(.-):?(%d+)$')
         if not port then
           vim.notify('Debug attach: expected [host:]port', vim.log.levels.ERROR)
