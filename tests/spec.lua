@@ -635,6 +635,33 @@ test('trust: only the directory nvim starts in, only at startup', function()
   end)
 end)
 
+-- Search in files --------------------------------------------------------------
+
+if vim.fn.executable('rg') == 0 then
+  skip('quickopen.grep', 'rg is not installed')
+else
+  test('quickopen.grep: the query reaches rg unchanged', function()
+    local dir = project('grep')
+    vim.fn.writefile({ 'plain', [[100% #1 a|b 'q' "d" -x]], 'end' }, dir .. '/hay.txt')
+    local quickopen = require('aaron.quickopen')
+    local cwd = vim.fn.getcwd()
+    vim.cmd.cd(vim.fn.fnameescape(dir))
+    local okay, err = pcall(function()
+      -- % and # would expand to file names on an Ex command line, | would end
+      -- it, quotes would break shell quoting and a leading - is an rg option.
+      for _, query in ipairs({ '100% #1', [[a\|b]], [['q' "d"]], '-x' }) do
+        eq(1, quickopen.grep(query), query)
+        local item = vim.fn.getqflist()[1]
+        eq({ 'hay.txt', 2 }, { vim.fn.fnamemodify(vim.fn.bufname(item.bufnr), ':t'), item.lnum }, query)
+      end
+      eq(0, quickopen.grep('absent'))
+      eq({}, vim.fn.getqflist())
+    end)
+    vim.cmd.cd(vim.fn.fnameescape(cwd))
+    assert(okay, err)
+  end)
+end
+
 -- Markdown -------------------------------------------------------------------
 
 test('markdown: spell, built-in gO, :MarkdownPreview only with pandoc', function()

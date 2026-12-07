@@ -39,13 +39,13 @@ jobs:
             | tar -xz -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/${{ matrix.nvim }}/bin" >> "$GITHUB_PATH"
 
-      - name: Install pandoc and fzf
+      - name: Install pandoc, fzf and ripgrep
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get update -qq
-            sudo apt-get install -y -qq pandoc fzf
+            sudo apt-get install -y -qq pandoc fzf ripgrep
           else
-            brew install pandoc fzf
+            brew install pandoc fzf ripgrep
           fi
 
       - name: Versions
@@ -54,6 +54,7 @@ jobs:
           python3 --version
           pandoc --version | head -1
           fzf --version
+          rg --version | head -1
 
       - name: Tests
         timeout-minutes: 10

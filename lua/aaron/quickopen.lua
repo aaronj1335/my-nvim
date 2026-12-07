@@ -152,6 +152,26 @@ function M.buffers()
   end
 end
 
+--- Search the files under `:pwd` for the regex `query` with ripgrep (same
+--- files as Quick Open's list) and replace the quickfix list with the matches.
+--- The query is an argument to rg, never part of an Ex command line, where
+--- `%` and `#` would expand to file names and `|` would end the command.
+--- @param query string
+--- @return integer? matches nil if rg failed (the error is shown).
+function M.grep(query)
+  local res = vim
+    .system({ 'rg', '--vimgrep', '--hidden', '--glob', '!.git', '--', query }, { cwd = vim.fn.getcwd(), text = true })
+    :wait(10000)
+  -- rg exits 1 when nothing matched.
+  if res.code > 1 then
+    vim.notify('rg failed:\n' .. vim.trim(res.stderr or ''), vim.log.levels.ERROR)
+    return nil
+  end
+  local lines = vim.split(res.stdout or '', '\n', { trimempty = true })
+  vim.fn.setqflist({}, ' ', { title = 'rg ' .. query, lines = lines, efm = '%f:%l:%c:%m' })
+  return #lines
+end
+
 function M.live_grep()
   if M.has_fzf() then
     require('fzf-lua').live_grep()
@@ -162,8 +182,9 @@ function M.live_grep()
       return
     end
     if vim.fn.executable('rg') == 1 then
-      -- Neovim's default 'grepprg' is ripgrep when it's installed.
-      vim.cmd('silent grep! ' .. vim.fn.shellescape(query))
+      if not M.grep(query) then
+        return
+      end
     else
       vim.cmd('silent! vimgrep /' .. vim.fn.escape(query, '/') .. '/gj **')
     end
